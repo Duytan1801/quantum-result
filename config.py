@@ -283,6 +283,43 @@ NEWS_MAX_AGE_HOURS = float(os.getenv("NEWS_MAX_AGE_HOURS", "36"))
 # is kept and compacted when it gets large, rather than being truncated.
 HISTORY_ROWS = 300
 
+# Read the WHOLE room, not a window of it.
+#
+# The model is given everything that has been said in the room, including the
+# messages it did not answer, and it decides for itself whether the message in
+# front of it is for it. A window was the old way round: the bot read the last
+# few hundred rows and the people in the room were only visible in the part of
+# the room the bot had already answered.
+#
+# It is OFF by default. The machinery is here and it works - the room is read
+# whole, the tool rows are stripped, and the old part is summarised instead of
+# dropped - but the bot's behaviour is not changed without a reason: the
+# switch is one environment variable away on Render.
+FULL_HISTORY = os.getenv("FULL_HISTORY", "0").lower() not in ("0", "false", "no")
+
+# How much of a person's OWN scope is read alongside a room.
+#
+# A room's own scope is the conversation. A person's own scope holds
+# everything the bot has ever said to that person - in private, in other
+# rooms - and it is a different conversation entirely, and in Damian's
+# case a bigger one than the room itself. So the room is read whole and
+# the person is read as a window.
+PERSON_ROWS = int(os.getenv("PERSON_ROWS", "120"))
+
+# Whether the answering model decides whether the bot speaks.
+#
+# The quick scanner (Bolt) still reads the room - it says whether a message
+# looks finished and how big a reply it wants - but it no longer decides
+# whether the bot answers. In a room, every message gets a turn, and the model
+# itself says whether it has anything to say.
+#
+# It is OFF by default, for the same reason as FULL_HISTORY: measured over
+# real messages, the model stayed quiet on between a third and all of the
+# messages it was shown, which is not a room anybody wants to be in. The
+# quick scanner is the reliable half, and it still decides until this is
+# switched on.
+MODEL_DECIDES = os.getenv("MODEL_DECIDES", "0").lower() not in ("0", "false", "no")
+
 # Character budget for the messages sent to the model. The Nemotron 3.5 Super
 # VL window is 262k tokens; staying well under it leaves room for the reply.
 # 300k characters is roughly 75k tokens, which leaves plenty of headroom and

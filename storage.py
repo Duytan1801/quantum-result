@@ -198,6 +198,68 @@ async def db_get_history_multi(user_ids, limit=HISTORY_ROWS):
     return list(reversed(rows))
 
 
+async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
+    """Every conversation row for these scopes, oldest first.
+
+    The room is read whole. The old window - the last few hundred rows -
+    meant the beginning of the room was invisible: the model could see
+    what was said ten minutes ago and not what was said yesterday, and
+    the people in the room were only visible in the part of the room the
+    bot had already answered.
+
+    The rows are paged by id, because one select is capped at a thousand
+    rows and a busy room has more than that. The id order is the order
+    the rows were written in, which is the order they were said in.
+    """
+    ids = [str(u) for u in (user_ids or []) if u is not None]
+    if not ids:
+        return []
+
+    rows: list[dict] = []
+    last = 0
+
+    while len(rows) < max_rows:
+        page = min(1000, max_rows - len(rows))
+
+        def _fetch(last_id=last, page_size=page):
+            try:
+                return (
+                    supabase.table("conversation_history")
+                    .select("id, role, content, tool_calls, tool_call_id, name, created_at")
+                    .in_("user_id", ids)
+                    .gt("id", last_id)
+                    .order("id")
+                    .limit(page_size)
+                    .execute()
+                ).data or []
+            except Exception as e:
+                if "42703" in str(e) or "column" in str(e).lower():
+                    return (
+                        supabase.table("conversation_history")
+                        .select("id, role, content, created_at")
+                        .in_("user_id", ids)
+                        .gt("id", last_id)
+                        .order("id")
+                        .limit(page_size)
+                        .execute()
+                    ).data or []
+                raise
+
+        try:
+            batch = await asyncio.to_thread(_fetch)
+        except Exception:
+            return rows
+
+        if not batch:
+            break
+        rows.extend(batch)
+        last = batch[-1]["id"]
+        if len(batch) < page:
+            break
+
+    return rows
+
+
 async def db_get_user_facts(user_id):
     """All remembered facts for a user, as a dict of key -> value."""
     def _fetch():

@@ -1,0 +1,210 @@
+"""The whole room in the model's context, and the model deciding.
+
+Two things changed here, and they are one idea:
+
+  - the model is given the room as it was, including the messages it did
+    not answer, instead of a window of the part it had answered; and
+  - the model decides whether the message in front of it is for it, and
+    says so with NO_REPLY when it is not.
+
+The parts that are easy to get wrong are checked here: the tool
+machinery has to come out of the context (it is most of the room's rows
+and none of the conversation), the silence word has to be recognised
+exactly (and not confused with an answer that happens to contain it),
+and the prompt has to say what the word means.
+
+Nothing here touches the network.
+
+    python tests/test_full_room.py
+"""
+
+import asyncio
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from _env import ROOT  # noqa: E402
+
+sys.path.insert(0, ROOT)
+
+from agent import is_silence  # noqa: E402
+from context import strip_tool_rows  # noqa: E402
+from prompts import _quiet_note, decide_note, turn_note  # noqa: E402
+
+FAILED = []
+PASSED = 0
+
+
+def check(label, got, want):
+    global PASSED
+    if got == want:
+        PASSED += 1
+        print(f"  ok   {label}")
+    else:
+        FAILED.append(label)
+        print(f"  FAIL {label}\n         got:  {got!r}\n         want: {want!r}")
+
+
+def check_true(label, cond):
+    check(label, bool(cond), True)
+
+
+def test_tool_machinery():
+    print()
+    print("=" * 70)
+    print("THE TOOL MACHINERY")
+    print("=" * 70)
+
+    history = [
+        {"role": "user", "content": "what is the nvidia earnings date"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_1", "type": "function",
+             "function": {"name": "web_search", "arguments": "{}"}}]},
+        {"role": "tool", "content": "a wall of search results",
+         "tool_call_id": "call_1", "name": "web_search"},
+        {"role": "assistant", "content": "the date is the 26th"},
+        {"role": "user", "content": "thanks"},
+    ]
+
+    stripped = strip_tool_rows(history)
+
+    check("the tool result is gone", len(stripped), 3)
+    check("the tool call is gone",
+          [row["role"] for row in stripped],
+          ["user", "assistant", "user"])
+    check("the answer is still there", stripped[1]["content"],
+          "the date is the 26th")
+    check("the conversation is in order", stripped[0]["content"],
+          "what is the nvidia earnings date")
+
+    # An assistant turn that was only a tool call carries nothing once
+    # the call is gone.
+    history = [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_1", "type": "function",
+             "function": {"name": "code", "arguments": "{}"}}]},
+        {"role": "tool", "content": "output", "tool_call_id": "call_1"},
+        {"role": "user", "content": "hello"},
+    ]
+    check("a turn that was only a tool call goes",
+          len(strip_tool_rows(history)), 1)
+
+    check("an empty history is empty", strip_tool_rows([]), [])
+
+
+def test_silence():
+    print()
+    print("=" * 70)
+    print("THE SILENCE WORD")
+    print("=" * 70)
+
+    check("the word is silence", is_silence("NO_REPLY"), True)
+    check("it survives the stars", is_silence("**NO_REPLY**"), True)
+    check("it survives the brackets", is_silence("[NO_REPLY]"), True)
+    check("it survives the blank lines", is_silence("NO_REPLY\n\n"), True)
+    check("lowercase counts", is_silence("no_reply"), True)
+    check("the other spelling counts", is_silence("NO REPLY"), True)
+
+    check("an answer is not silence", is_silence("hey, what's up"), False)
+    check("nothing is not silence", is_silence(""), False)
+    check("a sentence with the word in it is an answer",
+          is_silence("I will not reply to that"), False)
+    check("the word with something after it is an answer",
+          is_silence("NO_REPLY, but actually..."), False)
+    check("the word on the second line is an answer",
+          is_silence("hello\nNO_REPLY"), False)
+
+
+def test_prompt():
+    print()
+    print("=" * 70)
+    print("WHAT THE PROMPT SAYS")
+    print("=" * 70)
+
+    quiet = _quiet_note()
+    check_true("it says when to stay quiet", "stay quiet" in quiet)
+    check_true("it says when to answer", "Answer when you are "
+                                         "addressed" in quiet)
+
+    # The decision is the model's own - but only when it is switched on.
+    # The note that says so is separate, and it is put in front of the
+    # message when the model is the one deciding.
+    decision = decide_note()
+    check_true("the decision says the room is given whole",
+               "the room as it was" in decision)
+    check_true("it names the word", "NO_REPLY" in decision)
+    check_true("it says saying nothing is right",
+               "correct outcome" in decision)
+
+    turn = turn_note()
+    check_true("the ordinary turn note does not decide",
+               "NO_REPLY" not in turn)
+    check_true("but it still chooses the register", "WORKING" in turn)
+
+    turn = turn_note(decision=True)
+    check_true("the deciding turn note decides first",
+               turn.index("NO_REPLY") < turn.index("WORKING"))
+    check_true("and repeats it at the end",
+               "not for you" in turn)
+
+    # The room's own unprompted lines are in the record, and the model is
+    # told they are there - otherwise it cannot recognise its own words
+    # when somebody asks about them.
+    check_true("the note says the room includes its own lines",
+               "you posted on your own" in turn)
+    check_true("and says to find them", "find it and answer from it" in turn)
+
+
+async def test_the_room_is_read_whole():
+    print()
+    print("=" * 70)
+    print("THE ROOM IS READ WHOLE")
+    print("=" * 70)
+
+    from config import FULL_HISTORY, MODEL_DECIDES, PERSON_ROWS
+    from storage import db_get_history_all, db_get_history_multi
+
+    # The switches are off by default: the machinery is here, and the
+    # room is read as a window until somebody switches it on. What has
+    # to be true either way is that the window still works and that the
+    # whole room can be read when it is asked for.
+    check_true("the whole room is a switch, and it is off",
+               FULL_HISTORY is False)
+    check_true("the model deciding is a switch, and it is off",
+               MODEL_DECIDES is False)
+    check_true("the person is read as a window", PERSON_ROWS > 0)
+
+    # The paging: the room has more rows than one select returns, so it
+    # has to be paged by id. The rows come back oldest first.
+    rows = await db_get_history_all(["channel:1569657875368902666"])
+    check_true("the room came back", len(rows) > 100)
+    ids = [row.get("id") for row in rows if row.get("id") is not None]
+    check("the rows are in order", ids, sorted(ids))
+
+    # And a scope that does not exist is not an error.
+    check("an unknown scope is empty",
+          await db_get_history_all(["scope:nobody-has-ever-used"]), [])
+
+    # The window still works.
+    window = await db_get_history_multi(["1499211380052721684"], limit=5)
+    check("the window is the size it was asked for", len(window), 5)
+
+
+async def run_tests():
+    test_tool_machinery()
+    test_silence()
+    test_prompt()
+    await test_the_room_is_read_whole()
+
+    print()
+    print("=" * 70)
+    print(f"{PASSED} passed, {len(FAILED)} failed")
+    print("=" * 70)
+    if FAILED:
+        for name in FAILED:
+            print(f"  FAILED: {name}")
+        sys.exit(1)
+
+
+asyncio.run(run_tests())

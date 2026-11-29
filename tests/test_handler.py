@@ -142,9 +142,16 @@ async def fake_decide(message, **kwargs):
 
 AGENT_CALLS = []
 
+# When this is set, the model says "this message is not for me" and the
+# bot stays quiet. It is how the model decides, in a room, whether it
+# has anything to say.
+AGENT_SILENT = []
+
 
 async def fake_agent(user_id, message, channel=None, **kwargs):
     AGENT_CALLS.append({"message": message, **kwargs})
+    if AGENT_SILENT:
+        return {"answer": "", "footer": "", "files": [], "silent": True}
     return {"answer": "an answer", "footer": "-# model", "files": []}
 
 
@@ -188,6 +195,9 @@ async def main_probe():
 
     main.send_long = fake_send_long
     main.attach_images = lambda target, files: asyncio.sleep(0)
+    # The room's record is written to the database, and this test is not
+    # about that.
+    main.db_add_message = lambda scope, role, content, **kwargs: asyncio.sleep(0)
 
     print("=" * 70)
     print("A MESSAGE THE MODEL SAYS IS FOR THE BOT")
@@ -214,13 +224,41 @@ async def main_probe():
     print("A MESSAGE FOR THE PERSON NEXT TO IT")
     print("=" * 70)
 
+    # The quick scanner thinks this one is not for the bot. It decides,
+    # because the model deciding is switched off: measured over real
+    # messages, the model stayed quiet on between a third and all of the
+    # messages it was shown, which is not a room anybody wants to be in.
     VERDICTS["mệt quá đi"] = presence.Decision(
         False, "not for the bot", shape="aside", from_classifier=True)
     AGENT_CALLS.clear()
     message = FakeMessage("mệt quá đi", DAMIAN)
     await main.on_message(message)
-    check("the agent was not called", len(AGENT_CALLS), 0)
-    check("nothing was sent", len(message.channel.sent), 0)
+    check("the model was not asked", len(AGENT_CALLS), 0)
+    check("and nothing was said", len(message.channel.sent), 0)
+
+    # With the switch on, the model is given the whole room and says for
+    # itself - and when it says nothing, nothing is said.
+    main.MODEL_DECIDES = True
+    AGENT_CALLS.clear()
+    AGENT_SILENT.append(True)
+    try:
+        message = FakeMessage("mệt quá đi", DAMIAN)
+        await main.on_message(message)
+    finally:
+        AGENT_SILENT.clear()
+        main.MODEL_DECIDES = False
+    check("the model was asked anyway", len(AGENT_CALLS), 1)
+    check("and it stayed quiet", len(message.channel.sent), 0)
+
+    # The same message, and this time the model has something to say.
+    main.MODEL_DECIDES = True
+    AGENT_CALLS.clear()
+    try:
+        message = FakeMessage("mệt quá đi", DAMIAN)
+        await main.on_message(message)
+    finally:
+        main.MODEL_DECIDES = False
+    check("the model answered", len(message.channel.sent), 1)
 
     print()
     print("=" * 70)

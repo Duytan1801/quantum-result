@@ -396,9 +396,11 @@ async def test_command():
                 count = await main_module._schedules_once()
                 check("a schedule that is not due is left alone", count, 0)
 
-                # And one that is not for today is left alone too.
+                # And one that is not for today is left alone too. The
+                # day has to be one that is not today - a schedule for
+                # today's weekday is due, whatever day today is.
                 stored["sdue"]["hour"] = "8"
-                stored["sdue"]["days"] = "6"
+                stored["sdue"]["days"] = str((when.weekday() + 1) % 7)
                 stored["sdue"]["fired"] = ""
                 count = await main_module._schedules_once()
                 check("a schedule for another day is left alone", count, 0)

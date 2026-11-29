@@ -35,10 +35,12 @@ from presence import ChannelTracker, WAIT_SECONDS, channel_scope, decide
 from scopes import scope_plan
 import schedule as schedule_module
 from config import (ANSWER_RETRY_ATTEMPTS, ANSWER_RETRY_DELAY,
-                    NEWS_CHANNEL_ID, NEWS_MAX_AGE_HOURS, is_detached)
+                    MODEL_DECIDES, NEWS_CHANNEL_ID, NEWS_MAX_AGE_HOURS,
+                    is_detached)
 import config
 from sandbox import run_code_in_sandbox
 from storage import (
+    db_add_message,
     db_clear_room_model,
     db_delete_fact,
     db_get_room_model,
@@ -317,6 +319,97 @@ async def _recent_messages(channel, limit: int = 8,
     lines.reverse()
     RECENT_MESSAGES[channel_id] = (now, lines)
     return lines
+
+
+# The messages that have been put in a room's record, so one is never
+# stored twice. It is a dict rather than a set so the oldest can be
+# dropped when it gets too big.
+STORED_MESSAGES: dict[str, float] = {}
+STORED_MESSAGES_MAX = 5000
+
+
+def _record_scope(channel_id: str, user_id: str) -> str:
+    """Where a message in this room belongs.
+
+    The same place the turn itself writes to: the room's own scope when
+    it is a room, and the person's own scope when it is a private chat.
+    A detached room always keeps its own messages to itself.
+    """
+    if is_detached(channel_id) or TRACKER.is_shared(channel_id):
+        return channel_scope(channel_id)
+    return str(user_id)
+
+
+async def _store_room_message(message, channel_id: str) -> None:
+    """Keep every message in the room's own record.
+
+    The bot only used to store the messages it answered, so the room's
+    history was a history of the bot's own conversation: the model could
+    see what it had said and what it had been asked, and not one word of
+    what the people had been saying to each other in between.
+
+    The model is given the whole room now, so the whole room has to be
+    in there. This is the quiet half of that: the message the bot
+    answered is stored by the turn itself, and this stores the ones it
+    did not answer.
+    """
+    message_id = str(message.id)
+    if message_id in STORED_MESSAGES:
+        return
+
+    content = (message.content or "").strip()
+    if not content:
+        return
+
+    try:
+        scope = _record_scope(channel_id, str(message.author.id))
+        if not scope:
+            return
+        await db_add_message(scope, "user", content)
+    except Exception as exc:
+        print(f"could not store the message in {channel_id}: {exc}")
+        return
+
+    STORED_MESSAGES[message_id] = time.time()
+    while len(STORED_MESSAGES) > STORED_MESSAGES_MAX:
+        oldest = next(iter(STORED_MESSAGES))
+        STORED_MESSAGES.pop(oldest, None)
+
+
+async def _remember_bot_message(scope: str, content: str) -> None:
+    """Keep a message the bot sent on its own in the record.
+
+    The same reason as the proactive lines: the bot has to be able to
+    recognise its own words when somebody asks about them later. A
+    scheduled message is one the bot sends with nobody there to ask it,
+    so it belongs in the record just as much as a line it starts by
+    itself.
+
+    `scope` is where it goes: the person's own scope for a private
+    message, the room's own scope for one posted in a room.
+    """
+    if not scope or not (content or "").strip():
+        return
+    try:
+        await db_add_message(scope, "assistant", content)
+    except Exception as exc:
+        print(f"could not record the bot's message in {scope}: {exc}")
+
+
+def _model_decides(chat_on: bool) -> bool:
+    """Does the answering model decide whether the bot speaks?
+
+    In a room with chat mode on, it does. The quick scanner still reads
+    the room - it says whether a message looks finished and how big a
+    reply it wants - but it no longer decides whether the bot answers.
+    The model is given the whole room and says for itself whether the
+    message in front of it is for it, and it can answer with NO_REPLY
+    and say nothing.
+
+    Everywhere else - a private chat, a room with chat mode off - the
+    scanner still decides, because there is no room to read.
+    """
+    return bool(chat_on and MODEL_DECIDES)
 
 
 def _reply_target(message) -> str:
@@ -1318,6 +1411,7 @@ async def _send_scheduled(schedule: dict) -> str:
             if user is None:
                 user = await bot.fetch_user(int(to_id))
             await user.send(message, allowed_mentions=allowed)
+            await _remember_bot_message(to_id, message)
             return "sent privately"
         except discord.Forbidden:
             print(f"schedule: could not send privately to {to_id} - DMs are closed")
@@ -1334,6 +1428,7 @@ async def _send_scheduled(schedule: dict) -> str:
             return "failed"
         tag = f"<@{to_id}>"
         await channel.send(f"{tag} {message}", allowed_mentions=allowed)
+        await _remember_bot_message(channel_scope(str(channel.id)), message)
         return "posted in the room instead"
 
     # Posted in a room, with the tag so it is a message to them.
@@ -1343,6 +1438,7 @@ async def _send_scheduled(schedule: dict) -> str:
         return "failed"
     tag = f"<@{to_id}>"
     await channel.send(f"{tag} {message}", allowed_mentions=allowed)
+    await _remember_bot_message(channel_scope(str(channel.id)), message)
     return "posted"
 
 
@@ -1759,7 +1855,14 @@ async def on_message(message):
             # decision is taken again now, so the bot does not answer a message
             # that was plainly meant for somebody else.
             decision = await _decide(final=final)
-            if decision.wait or not decision.reply:
+            if decision.wait:
+                print(f"waiting in {channel_id}: the message looks unfinished")
+                return
+            if not decision.reply and not _model_decides(chat_on):
+                # The quick scanner says this message is not for the bot,
+                # and the model is not the one deciding. It still goes in
+                # the room's record: the model sees the whole room.
+                await _store_room_message(message, channel_id)
                 print(f"staying quiet in {channel_id}: {decision.reason}")
                 return
 
@@ -1797,6 +1900,15 @@ async def on_message(message):
                     news=await _read_news(),
                     preferred_model=room_model,
                 )
+            # The model read the room and decided this message was not for
+            # it. Nothing is posted. The message stays in the room's
+            # record - the turn stored it, as every message it sees is
+            # stored - it was just not said to the bot.
+            if result.get("silent"):
+                print(f"staying quiet in {channel_id}: the model read the room "
+                      "and this message was not for it")
+                return
+
             sent = await send_long(message, result["answer"], footer=result["footer"])
             LAST_BOT_REPLY[channel_id] = time.time()
             try:
@@ -1826,21 +1938,31 @@ async def on_message(message):
                     if later.id == message.id:
                         break
                     if later.author.id == message.author.id:
+                        # The person said something else, so this message
+                        # was overtaken and will not be answered. It was
+                        # still said, so it still goes in the room's record.
+                        await _store_room_message(message, channel_id)
                         return
             except Exception as exc:
                 print(f"could not check for a follow-up message: {exc}")
             # Nothing followed it, so it was the whole message after all.
             decision = await _decide(final=True)
-            if decision.reply and not decision.wait:
+            if decision.wait:
+                print(f"still waiting in {channel_id}: the message looks unfinished")
+                await _store_room_message(message, channel_id)
+                return
+            if decision.reply or _model_decides(chat_on):
                 await _answer(decision, final=True)
             else:
+                await _store_room_message(message, channel_id)
                 print(f"staying quiet in {channel_id}: {decision.reason}")
 
         WAITING[channel_id] = asyncio.create_task(_answer_when_finished())
         print(f"waiting in {channel_id}: the message looks unfinished")
         return
 
-    if not decision.reply:
+    if not decision.reply and not _model_decides(chat_on):
+        await _store_room_message(message, channel_id)
         print(f"staying quiet in {channel_id}: {decision.reason}")
         return
 

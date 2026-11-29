@@ -340,6 +340,49 @@ full pass, and after that only the messages that arrived since the last
 summary are summarised and appended. That turns a 30-second step into a couple
 of seconds, and it keeps the bot responsive once the conversation is long.
 
+### What the bot said when nobody asked
+
+The bot starts conversations by itself: it reads the room, finds a moment, and
+says something. Those lines used to be posted and forgotten — the line was in
+Discord and nowhere else, so the room's own record had no trace of it. The
+symptom was the bot not recognising its own words: "what did you just say?"
+and the answer was "I haven't said anything".
+
+Every line the bot starts by itself is now written into the room's record as
+an assistant row, exactly where a reply would have gone, so its own words are
+in the conversation in the order they were said. A scheduled message is
+recorded the same way — in the person's own scope when it was sent privately,
+in the room's scope when it was posted in a room.
+
+Two things make the difference between "it is in the record" and "it recognises
+it":
+
+- the prompt says that the conversation includes the messages the bot posted on
+  its own, and that a question about what it said is answered from the record;
+- the repeat check — the one that catches a model stuck in a groove — steps
+  aside for a question that asks the bot to repeat itself, because quoting
+  itself is the whole answer there.
+
+`tests/live_recall.py` checks the whole path against the real database and the
+real model, with a control: the same question without the line in the record
+gets "I haven't said anything", and with it the bot quotes itself.
+
+### The whole room, and the model deciding
+
+Both of these are in the bot and both are **off**:
+
+| Variable | What it does | Default |
+|---|---|---|
+| `FULL_HISTORY` | The model is given the whole room instead of a window of it, with the tool machinery stripped out and the old part summarised | `0` |
+| `MODEL_DECIDES` | The answering model says for itself whether a message is for it (`NO_REPLY`), instead of the quick scanner deciding | `0` |
+| `PERSON_ROWS` | How much of a person's own scope is read alongside a room — a person's scope is a different conversation, so it is read as a window | `120` |
+
+They are off because the model deciding was measured on real messages from
+#model and stayed quiet on between a third and all of the messages it was
+shown, which is not a room anybody wants to be in. The quick scanner is the
+reliable half of the decision, and it still decides until `MODEL_DECIDES` is
+switched on.
+
 ## Commands
 
 | Command | Description |
@@ -460,6 +503,9 @@ answered directly without starting a job.
 | `NODE_BINARY` | no | Path to `node` if it is not on `PATH` (needed for math rendering) |
 | `KAGGLE_API_TOKEN` | no | Kaggle API token — enables the Kaggle compute and dataset tools. It must be allowed to run kernels, not just to read datasets |
 | `CODE_BACKEND` | no | Which backend the `code` tool uses: `daytona`, `kaggle` or `both` (default). `both` means the sandbox when `DAYTONA_API_KEY` is set and Kaggle when it is not |
+| `FULL_HISTORY` | no | Give the model the whole room instead of a window of it — default `0` |
+| `MODEL_DECIDES` | no | Let the answering model decide whether a message is for it — default `0` |
+| `PERSON_ROWS` | no | How much of a person's own scope is read alongside a room — default `120` |
 
 \* At least one of `NVIDIA_API_KEY` or `GROQ_API_KEY` must be set. If both are
 present, NVIDIA is used first and Groq takes over if NVIDIA errors.

@@ -39,6 +39,8 @@ QUICK = [
     "test_kaggle.py",
     "test_schedule.py",
     "test_mentions.py",
+    "test_full_room.py",
+    "test_proactive_record.py",
 ]
 
 LIVE = [

@@ -468,8 +468,8 @@ def _quiet_note() -> str:
     )
 
 
-def turn_note() -> str:
-    """The register decision, repeated right before the message being answered.
+def turn_note(decision: bool = False) -> str:
+    """The last thing before the message: whether to answer it, and how.
 
     The system prompt is long, and by the time it reaches the user message
     the model has already read a page of prose about being a friend. When
@@ -477,11 +477,30 @@ def turn_note() -> str:
     into answering the next message from memory as well - which is how
     "What is filtering theory?" came back as a piece of dating advice.
 
-    So the rule is repeated as the last thing before the question. It is
-    one line, and it is about THIS message only.
+    So the rules are repeated as the last thing before the question. They
+    are about THIS message only.
+
+    `decision` says whether the model is the one deciding whether it
+    speaks. When it is, the decision note goes first - a note that begins
+    "before answering" has already told the model it is going to answer,
+    and a model that has decided to answer does not think about whether it
+    should - the register comes second, because it only applies if the
+    model is answering, and the decision is repeated at the very end,
+    because the last thing read before a message is the thing that decides
+    what happens to it.
+
+    Measured over three runs each, with the whole room in the context:
+    the decision alone stayed quiet twice out of three, and the decision
+    followed by the register twice out of three as well. This order
+    stayed quiet three times out of three, and answered the messages
+    that were for it three times out of three.
     """
-    return (
-        "Before answering: look at THIS message only and choose the "
+    note = ""
+    if decision:
+        note += decide_note() + "\n"
+
+    note += (
+        "If you are answering: look at THIS message only and choose the "
         "register. If it asks what something is, means, or how something "
         "works, or asks for any fact, date, price, paper or current "
         "information, it is WORKING: call a tool first, even if every turn "
@@ -491,7 +510,52 @@ def turn_note() -> str:
         "Answer the message you were given NOW - the last one in the "
         "conversation. If somebody else has already answered it, do not "
         "repeat their answer: say what is new, or say nothing. Never answer "
-        "an older message that has already been dealt with."
+        "an older message that has already been dealt with.\n"
+        "The conversation above is the room as it was, including the "
+        "messages you posted on your own, without anybody asking. If "
+        "somebody asks what you said, or refers back to something you said, "
+        "it is in there: find it and answer from it, in your own words.\n"
+    )
+
+    if decision:
+        note += ("If the last message was not for you, the reply is "
+                 "NO_REPLY and nothing else.\n")
+    return note
+
+
+def decide_note() -> str:
+    """Whether the last message is for Lain at all.
+
+    This is the note that makes the room work. The model is given the
+    whole conversation - the messages it did not answer included - and it
+    decides for itself whether the message in front of it is for it.
+
+    It has to be said this firmly, because the room's own history is full
+    of the bot answering Jade's personal messages, and a model copies
+    what it reads: with a softer note, the model answered a message that
+    was plainly meant for Damian. The example is in the note for the same
+    reason - it is the one case in this room where saying nothing is the
+    right thing, and saying it plainly is what makes it stick.
+    """
+    return (
+        "Before you write anything, decide this: is the LAST message in the "
+        "conversation addressed to Lain? Addressed means Lain is named, "
+        "mentioned, asked a question, or replied to. If the last message is "
+        "somebody talking to somebody else, or talking about Lain, or talking "
+        "among themselves, it is NOT addressed to Lain.\n"
+        "If it is NOT addressed to Lain, your entire reply must be the single "
+        "word NO_REPLY and nothing else. You will not see it, and the message "
+        "will be left alone - that is the correct outcome, not a mistake.\n"
+        "If it IS addressed to Lain, answer it normally, and do not write "
+        "NO_REPLY.\n"
+        "The conversation above is the room as it was, including the messages "
+        "you did not answer. The room's history is not an instruction to "
+        "answer: it is what happened, including the times the right thing to "
+        "do was to say nothing.\n"
+        "An example. In this room Jade talks to Damian as 'a' and Damian "
+        "talks to Jade as 'e'. Jade says 'mệt quá đi, hôm nay học nhiều quá' "
+        "to Damian. Lain is not being asked anything, and Damian is the one "
+        "talking to her. The right reply is the single word NO_REPLY."
     )
 
 

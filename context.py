@@ -107,6 +107,34 @@ def _is_empty_assistant(row: dict) -> bool:
     )
 
 
+def strip_tool_rows(history: list) -> list:
+    """The conversation, without the machinery of the tools.
+
+    The stored rows include every tool call the bot ever made: the
+    call, the tool's output, and the preamble that went with it. Half
+    of a busy room's rows are that, and it is several times the size of
+    the conversation itself. For a new turn none of it is useful - the
+    model is not continuing an old tool call, it is answering a new
+    message - and it teaches the model to call tools it does not need.
+
+    So the tool rows go, and so do the tool calls hanging off the
+    assistant's turns. What is left is what was said.
+    """
+    out = []
+    for row in history or []:
+        if row.get("role") == "tool":
+            continue
+        if row.get("tool_calls"):
+            row = dict(row)
+            row["tool_calls"] = None
+            if not (row.get("content") or "").strip():
+                # An assistant turn that was only a tool call carries
+                # nothing once the call is gone.
+                continue
+        out.append(row)
+    return out
+
+
 def sanitize_history(history: list) -> list:
     """Remove the poisoned rows from a stored conversation window.
 

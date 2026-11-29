@@ -14,7 +14,10 @@ from config import (
     ANSWER_RETRY_ATTEMPTS,
     ANSWER_RETRY_DELAY,
     ANSWER_RETRY_MAX_WAIT,
+    FULL_HISTORY,
     HISTORY_ROWS,
+    MODEL_DECIDES,
+    PERSON_ROWS,
     MAX_AGENT_STEPS,
     NVIDIA_MODEL,
     TOOL_SALT_AFTER,
@@ -27,12 +30,14 @@ from context import (
     compact_history,
     history_to_messages,
     sanitize_history,
+    strip_tool_rows,
     trim_context,
 )
 from sandbox import run_code_in_sandbox
 from prompts import build_system_prompt
 from storage import (
     db_add_message,
+    db_get_history_all,
     db_get_history_multi,
     db_get_user_facts_multi,
 )
@@ -693,6 +698,64 @@ def _norm_answer(text: str) -> str:
     return " ".join(re.findall(r"\w+", (text or "").lower()))
 
 
+# A question that asks the bot to repeat what it said.
+#
+# The repeat check below is there to catch a model stuck in a groove, not
+# to stop the bot from quoting itself on purpose. When somebody asks "what
+# did you just say?", quoting what it said is the whole answer - and the
+# check would otherwise call that a repeat, ask for a different one, and
+# lose the very line the person was asking about.
+#
+# So a message that asks for a recall is exempt. Getting this wrong in
+# the cautious direction only means one extra call and a rephrased answer.
+_RECALL_WORDS = re.compile(
+    r"(vừa nói|vừa mới nói|lúc nãy|lúc mới|nãy lúc|lát nữa|nói lại|"
+    r"nói lại đi|ý mày là gì|ý bạn là gì|mày vừa nói gì|bạn vừa nói gì|"
+    r"cái mày vừa nói|cái bạn vừa nói|what did you say|what did you just say|"
+    r"what was that|what were you saying|you just said|say that again|"
+    r"repeat that|what did you mean|which line was that)",
+    re.IGNORECASE,
+)
+
+
+def _asks_for_a_recall(message: str) -> bool:
+    """Is this person asking the bot to repeat what it said?"""
+    return bool(_RECALL_WORDS.search(message or ""))
+
+
+# ---------------------------------------------------------------------------
+# The model's own decision to say nothing
+# ---------------------------------------------------------------------------
+#
+# The bot is given the whole room now, and it decides for itself whether
+# the message in front of it is for it. When it is not, it says so with
+# one of these words, and the bot stays quiet.
+#
+# It is checked before everything else that happens to an answer: the
+# repeat check would ask it to try again, and the guard would look for
+# a voice in a word that does not have one. A refusal to speak is not
+# an answer, and asking for a different one would make it speak.
+
+SILENCE_MARKERS = ("NO_REPLY", "NO REPLY", "[NO_REPLY]", "SILENT")
+
+
+def is_silence(text: str) -> bool:
+    """Did the model decide that this message was not for it?
+
+    The whole reply has to be the word - or start with it, followed by
+    nothing but blank lines. A sentence that happens to contain the
+    word is an answer, not a refusal.
+    """
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    first = stripped.split("\n", 1)[0].strip().strip("*_`~ ").upper()
+    if first not in SILENCE_MARKERS:
+        return False
+    rest = stripped.split("\n", 1)[1] if "\n" in stripped else ""
+    return not rest.strip()
+
+
 def repeats_history(answer: str, prior: list) -> bool:
     """Does this answer copy one of the recent answers?"""
     a = _norm_answer(answer)
@@ -1206,10 +1269,12 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
                 except Exception as exc:
                     print(f"the lookup check failed: {exc}")
 
-                if not wanted:
+                if not wanted or is_silence(step_content):
                     # It was conversation, or something that needs no
-                    # source. The answer stands.
-                    if persist and user_id is not None:
+                    # source. The answer stands. A refusal to speak
+                    # stands too: the message was not for the bot, so
+                    # there is nothing to look up.
+                    if persist and user_id is not None and not is_silence(step_content):
                         await db_add_message(user_id, "assistant", step_content)
                     break
 
@@ -1227,7 +1292,9 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
                 messages.append({"role": "user", "content": retry})
                 continue
 
-            if persist and user_id is not None:
+            # A refusal to speak is not stored: the room's record is what
+            # was said, and "NO_REPLY" was not said to anybody.
+            if persist and user_id is not None and not is_silence(step_content):
                 await db_add_message(user_id, "assistant", step_content)
             break
 
@@ -1387,12 +1454,31 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
         else:
             failed_count = 0
 
+    # The model read the room and decided this message was not for it.
+    # This is checked before the repeat check and before the guard: a
+    # refusal to speak is not an answer, and asking for a different one
+    # would make it speak.
+    if is_silence(final_answer):
+        logger.info("the model decided this message was not for it")
+        return {
+            "answer": "",
+            "tools_used": tools_used,
+            "steps": step_count,
+            "model": used_model,
+            "silent": True,
+        }
+
     answer = _collapse_repeats(final_answer or "(no response)")
 
     # The loop breaker. A reply that copies an earlier one is almost always
     # a model stuck in a groove rather than an answer, so it is asked for a
     # different one. If the second attempt is a copy too, the original stands.
-    if final_answer and repeats_history(final_answer, prior_answers):
+    #
+    # A question that asks the bot to repeat what it said is exempt: quoting
+    # itself is the answer there, and the breaker would throw away the very
+    # line the person was asking about.
+    if (final_answer and not _asks_for_a_recall(original_request)
+            and repeats_history(final_answer, prior_answers)):
         logger.warning(f"answer repeat detected, requesting fresh response")
         fresh = await _fresh_answer(base_messages, max_tokens)
         if fresh and not repeats_history(fresh, prior_answers):
@@ -1520,7 +1606,35 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
             served["cached"] = True
             return served
 
-    history = await db_get_history_multi(scopes, limit=HISTORY_ROWS)
+    # The whole room, and a window of the rest.
+    #
+    # The window was the old way round: the bot read the last few hundred
+    # rows, so the beginning of the room was invisible and the people in
+    # it were only visible in the part of the room the bot had already
+    # answered. Now the model is given the room as it was, and it decides
+    # for itself what is in it and what it is for.
+    #
+    # A room's own scope is the conversation. A person's own scope holds
+    # everything the bot has ever said to that person - in private, in
+    # other rooms - and it is a different conversation, and a big one. So
+    # the room is read whole and the rest is read as a window.
+    if FULL_HISTORY and shared and write_scope and write_scope in scopes:
+        room_rows = await db_get_history_all([write_scope])
+        others = [scope for scope in scopes if scope != write_scope]
+        other_rows = (await db_get_history_multi(others, limit=PERSON_ROWS)
+                      if others else [])
+        history = room_rows + list(other_rows)
+        history.sort(key=lambda row: str(row.get("created_at") or ""))
+    elif FULL_HISTORY:
+        history = await db_get_history_all(scopes)
+    else:
+        history = await db_get_history_multi(scopes, limit=HISTORY_ROWS)
+
+    # The tool calls from earlier turns are not part of the conversation
+    # the model is continuing - they are the bot's own machinery, and they
+    # are most of the room's rows. What was said is what goes in.
+    history = strip_tool_rows(history)
+
     # The stored conversation can contain a wall of near-identical answers
     # from an earlier bug. Feeding that back is what taught the model to
     # repeat itself, so it is cleaned before it reaches the prompt.
@@ -1571,7 +1685,7 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
         from prompts import turn_note
 
         messages.insert(len(messages) - 1, {"role": "system",
-                                            "content": turn_note()})
+                                            "content": turn_note(MODEL_DECIDES)})
     except Exception as exc:
         print(f"could not add the turn note: {exc}")
 
@@ -1738,6 +1852,10 @@ def _schedule_memory_update(user_id, user_message: str, answer: str,
                 worth_extracting,
             )
 
+            if not (answer or "").strip():
+                # The model decided to say nothing. There is no exchange
+                # to learn anything from.
+                return
             if not worth_extracting(user_message, answer):
                 return
             if not await is_available():

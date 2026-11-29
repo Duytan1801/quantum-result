@@ -85,6 +85,35 @@ from config import (
 )
 import modelcall
 
+
+async def remember_said(channel_id: str, line: str) -> None:
+    """Keep what the bot said on its own in the room's own record.
+
+    The bot used to speak and forget. The line was posted in the room and
+    nowhere else, so the room's history - the only thing the bot reads
+    when it is asked about the room - had no trace of it at all. The next
+    time somebody asked "what did you just say?", there was nothing to
+    find, and the bot could not recognise its own words.
+
+    So the line goes into the room's scope as an assistant row, exactly
+    where a reply would have gone. The bot's own words, in the order they
+    were said, are part of the room.
+
+    A failure to record the line is not a failure to say it: the line is
+    already posted by then, and a database that is briefly unhappy is not
+    worth taking the message back over.
+    """
+    if not channel_id or not (line or "").strip():
+        return
+    try:
+        from presence import channel_scope
+        from storage import db_add_message
+
+        await db_add_message(channel_scope(channel_id), "assistant", line)
+    except Exception as exc:
+        print(f"proactive: could not record the line in {channel_id}: {exc}")
+
+
 # The kinds of thing worth saying, and only these. A fixed set is what
 # makes the bot's unprompted voice predictable - people judged a static
 # proactive agent a better conversational partner than an adaptive one,
@@ -927,6 +956,9 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     sent = await send_long(channel, line, render_math=False)
     if not sent:
         return ""
+    # It was said, so it is part of the room now. The bot has to be able
+    # to find its own words when somebody asks about them later.
+    await remember_said(channel_id, line)
     note_proactive(channel_id, now)
     # Remember the subject, not just the sentence. The sentences change
     # and the subject does not - it is what she keeps coming back to.

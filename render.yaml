@@ -43,6 +43,23 @@ services:
         value: "0"
       - key: PROACTIVE_QUIET_HOURS
         value: ""
+      # The room as it was, and the model deciding whether to answer.
+      #
+      # Both are off. The machinery for them is in the bot - the room is
+      # read whole, the tool machinery is stripped out of it, and the old
+      # part is summarised instead of dropped - but neither is switched
+      # on here: measured over real messages, the model stayed quiet on
+      # between a third and all of the messages it was shown, which is
+      # not a room anybody wants to be in. They are one value away.
+      - key: FULL_HISTORY
+        value: "0"
+      - key: MODEL_DECIDES
+        value: "0"
+      # How much of a person's own scope is read alongside a room. A
+      # person's scope is a different conversation - in Damian's case a
+      # bigger one than the room - so it is read as a window.
+      - key: PERSON_ROWS
+        value: "120"
       - key: DISCORD_TOKEN
         sync: false
       - key: NVIDIA_API_KEY
