@@ -645,8 +645,12 @@ def proactive_status():
     # What the decision has to work with. The news is the one thing it
     # can bring that the room has not already said, so whether the feed
     # is alive is part of whether the bot has anything to say.
+    #
+    # This is what the tick read, not a read of its own: the Discord
+    # client needs a task to read a channel, and this page runs in its
+    # own thread. The tick reads the feed every minute anyway.
     try:
-        items = asyncio.run(_read_news())
+        items = NEWS_CACHE[1] if NEWS_CACHE else []
         status = NEWS_STATUS or {}
         out.append(f"news items for the decision: {len(items)}")
         out.append(f"  posts read: {status.get('seen', '?')}  "
