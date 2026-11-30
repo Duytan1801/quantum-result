@@ -230,11 +230,23 @@ async def _read_news(limit: int = 8, *, force: bool = False) -> list:
             seen += 1
             if message.created_at.timestamp() < cutoff:
                 break
-            parsed = parse_news(message.content or "")
-            if parsed:
-                parsed["posted_at"] = message.created_at.isoformat()
-                parsed["source"] = message.source_url
-                items.append(parsed)
+            try:
+                parsed = parse_news(message.content or "")
+                if parsed:
+                    parsed["posted_at"] = message.created_at.isoformat()
+                    # The link the digest came from. A Discord message has
+                    # no source of its own - the links are inside the
+                    # post, and the parser has already found them - and
+                    # asking for an attribute that is not there raised an
+                    # error on the first digest, which ended the whole
+                    # read. The feed was empty for days because of one
+                    # line.
+                    parsed["source"] = (parsed.get("sources") or [{}])[0].get("url", "")
+                    items.append(parsed)
+            except Exception as exc:
+                # One post that cannot be read does not end the feed.
+                print(f"a news post could not be read: {exc}")
+                continue
             if len(items) >= limit:
                 break
     except Exception as exc:
