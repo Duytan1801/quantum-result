@@ -287,6 +287,21 @@ PROACTIVE_MAX_LINE_CHARS = int(os.getenv("PROACTIVE_MAX_LINE_CHARS", "160"))
 # there is nothing there to read.
 NEWS_CHANNEL_ID = os.getenv("NEWS_CHANNEL_ID", "1568478571872133140")
 
+# Every channel the digest might be posted in.
+#
+# The feed used to read one channel, and when that channel had nothing in
+# it the feed was empty and the bot had nothing new to say - and there was
+# nothing on the status page to tell that apart from a broken parser. So
+# all the candidates are read, and the status page says which of them
+# actually carried digests. If the digest bot moves, the feed follows it
+# instead of going quiet.
+NEWS_CHANNEL_IDS = [
+    cid.strip()
+    for cid in (os.getenv("NEWS_CHANNEL_IDS")
+                or f"{NEWS_CHANNEL_ID},1572434981081452595").split(",")
+    if cid.strip()
+]
+
 # The bot that posts the digest, so the news can be told apart from
 # somebody talking in the same channel. The format is checked as well,
 # so an unfamiliar author is still usable.

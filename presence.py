@@ -55,6 +55,7 @@ shape.
 import asyncio
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -268,6 +269,80 @@ def _name_note(hits, collisions) -> str:
         f"the bot is only being talked about, in the third person, stay "
         f"quiet (Q).\n"
     )
+
+
+# ---------------------------------------------------------------------------
+# The gate in front of the deciding model
+# ---------------------------------------------------------------------------
+
+# The deciding model is asked about the messages the cheap scanner was not
+# sure about. It is not asked about all of them.
+#
+# Measured over the real room: asked about every message the scanner let
+# pass, the deciding model answered ":)))???", "Lol" and "=))))))))))" - the
+# exact thing the room complained about ("stop ur gibbering"). It also
+# missed the messages the room complained about not being answered.
+#
+# So there is a cheap deterministic test in front of it, and a message that
+# is neither a question nor a request never reaches the model at all. The
+# test does not have to catch every question: it has to catch the questions
+# without catching the laughs.
+#
+# The words are the unaccented ones, because half the room writes
+# Vietnamese without accents and writes English with contractions.
+_QUESTION_START = {
+    "what", "whats", "whatz", "whatss", "why", "why'd", "how", "howd",
+    "how's", "when", "where", "wheres", "who", "whos", "which", "whose",
+    "whom", "is", "are", "was", "were", "am", "do", "does", "did", "can",
+    "could", "would", "should", "shall", "will", "have", "has", "had",
+    "may", "might", "must", "aint", "isnt", "arent", "dont", "doesnt",
+    "didnt", "cant", "couldnt", "wont", "wouldnt", "shouldnt", "whens",
+    "hows", "tell", "give", "show", "explain", "pls", "plz", "please",
+    "help", "check", "look", "find", "search", "read", "run", "plot",
+    "draw", "send", "make", "gimme", "lemme", "wanna", "want", "need",
+}
+
+# A request anywhere in the message, not only at the front: "pls", "tell
+# me", "can u", "read my messages".
+_REQUEST_WORDS = {
+    "pls", "plz", "please", "tell", "give", "show", "explain", "check",
+    "look", "find", "search", "read", "run", "plot", "draw", "send",
+    "make", "help", "gimme", "lemme", "wanna", "want", "need", "answer",
+    "repeat", "again", "what", "whats", "why", "how", "when", "where",
+    "who", "which", "did", "does", "do", "can", "could", "would",
+    "should", "have", "has", "had",
+}
+
+
+def question_shaped(text: str) -> bool:
+    """Could this message be a question, or a request for something?
+
+    A cheap, deterministic test - no model, no cost, the same answer
+    every time. It stands in front of the deciding model so that the
+    messages that are neither a question nor a request - the laughs, the
+    "ok"s, the remarks in passing - never reach it.
+
+    It is deliberately narrow. A message with no letters in it is a
+    laugh, a face or a keyboard mash, and is never a question - that is
+    what keeps ":)))???" out, even though it ends in a question mark.
+    """
+    body = (text or "").strip()
+    if not body:
+        return False
+
+    # No letters at all: a face, a laugh, a row of brackets.
+    if not any(character.isalpha() for character in body):
+        return False
+
+    words = re.findall(r"[a-z]+", body.lower())
+    if not words:
+        return False
+
+    if "?" in body:
+        return True
+    if words[0] in _QUESTION_START:
+        return True
+    return any(word in _REQUEST_WORDS for word in words)
 
 
 def _classifier_prompt(text: str, *, author_name: str, roster_line: str,

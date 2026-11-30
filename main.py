@@ -31,11 +31,13 @@ from people import (
     roster_from_messages,
     roster_line,
 )
-from presence import ChannelTracker, WAIT_SECONDS, channel_scope, decide
+from presence import (ChannelTracker, WAIT_SECONDS, channel_scope, decide,
+                      question_shaped)
 from scopes import scope_plan
 import schedule as schedule_module
 from config import (ANSWER_RETRY_ATTEMPTS, ANSWER_RETRY_DELAY,
-                    MODEL_DECIDES, NEWS_CHANNEL_ID, NEWS_MAX_AGE_HOURS,
+                    MODEL_DECIDES, NEWS_CHANNEL_ID, NEWS_CHANNEL_IDS,
+                    NEWS_MAX_AGE_HOURS,
                     is_detached)
 import config
 from sandbox import run_code_in_sandbox
@@ -204,6 +206,12 @@ async def _read_news(limit: int = 8, *, force: bool = False) -> list:
     What was found is counted, and the count is kept: an empty feed and a
     feed the parser does not recognise any more look the same from the
     outside, and they are different faults with different fixes.
+
+    Every candidate channel is read, not just one. The digest bot could
+    post in one of them and not the other, and a feed that reads a
+    single channel goes quiet without saying why - which is what
+    happened for days. The status page now says which channel carried
+    how many digests, so the feed says where its news came from.
     """
     global NEWS_CACHE, NEWS_STATUS
 
@@ -213,50 +221,68 @@ async def _read_news(limit: int = 8, *, force: bool = False) -> list:
 
     from newsfeed import parse_news
 
-    channel = bot.get_channel(int(NEWS_CHANNEL_ID))
-    if channel is None:
-        print(f"news channel {NEWS_CHANNEL_ID} not found")
-        NEWS_STATUS = {"channel": False, "seen": 0, "parsed": 0,
-                        "error": "the channel was not found"}
-        return []
-
     cutoff = now - NEWS_MAX_AGE_HOURS * 3600
     items = []
     seen = 0
-    try:
-        async for message in channel.history(limit=40):
-            if message.author.id == bot.user.id:
-                continue
-            seen += 1
-            if message.created_at.timestamp() < cutoff:
-                break
-            try:
-                parsed = parse_news(message.content or "")
-                if parsed:
-                    parsed["posted_at"] = message.created_at.isoformat()
-                    # The link the digest came from. A Discord message has
-                    # no source of its own - the links are inside the
-                    # post, and the parser has already found them - and
-                    # asking for an attribute that is not there raised an
-                    # error on the first digest, which ended the whole
-                    # read. The feed was empty for days because of one
-                    # line.
-                    parsed["source"] = (parsed.get("sources") or [{}])[0].get("url", "")
-                    items.append(parsed)
-            except Exception as exc:
-                # One post that cannot be read does not end the feed.
-                print(f"a news post could not be read: {exc}")
-                continue
-            if len(items) >= limit:
-                break
-    except Exception as exc:
-        print(f"could not read the news channel: {exc}")
-        NEWS_STATUS = {"channel": True, "seen": seen, "parsed": len(items),
-                        "error": str(exc)[:120]}
+    per_channel = {}
+    errors = []
+    found_any = False
 
-    if not NEWS_STATUS.get("error"):
-        NEWS_STATUS = {"channel": True, "seen": seen, "parsed": len(items),
-                        "error": ""}
+    for channel_id in NEWS_CHANNEL_IDS:
+        try:
+            cid = int(channel_id)
+        except (TypeError, ValueError):
+            errors.append(f"{channel_id} is not a channel id")
+            continue
+        channel = bot.get_channel(cid)
+        if channel is None:
+            per_channel[channel_id] = {"seen": 0, "parsed": 0,
+                                        "error": "the channel was not found"}
+            errors.append(f"{channel_id} was not found")
+            continue
+        found_any = True
+        channel_seen = 0
+        channel_parsed = 0
+        try:
+            async for message in channel.history(limit=40):
+                if message.author.id == bot.user.id:
+                    continue
+                channel_seen += 1
+                seen += 1
+                if message.created_at.timestamp() < cutoff:
+                    break
+                try:
+                    parsed = parse_news(message.content or "")
+                    if parsed:
+                        parsed["posted_at"] = message.created_at.isoformat()
+                        # The link the digest came from. A Discord message
+                        # has no source of its own - the links are inside
+                        # the post, and the parser has already found them
+                        # - and asking for an attribute that is not there
+                        # raised an error on the first digest, which ended
+                        # the whole read. The feed was empty for days
+                        # because of one line.
+                        parsed["source"] = (parsed.get("sources") or [{}])[0].get("url", "")
+                        parsed["channel"] = str(channel_id)
+                        items.append(parsed)
+                        channel_parsed += 1
+                except Exception as exc:
+                    # One post that cannot be read does not end the feed.
+                    print(f"a news post could not be read: {exc}")
+                    continue
+                if len(items) >= limit:
+                    break
+        except Exception as exc:
+            errors.append(f"{channel_id}: {str(exc)[:80]}")
+        per_channel[channel_id] = {"seen": channel_seen,
+                                    "parsed": channel_parsed, "error": ""}
+
+    items = items[:limit]
+    NEWS_STATUS = {"channel": found_any, "seen": seen, "parsed": len(items),
+                    "error": "; ".join(errors)[:160],
+                    "channels": per_channel}
+    if not found_any and not errors:
+        NEWS_STATUS["error"] = "no news channel could be read"
     NEWS_CACHE = (now, items)
     return items
 
@@ -393,7 +419,16 @@ async def _store_room_message(message, channel_id: str) -> None:
         scope = _record_scope(channel_id, str(message.author.id))
         if not scope:
             return
-        await db_add_message(scope, "user", content)
+        # Who said it. The room's record used to keep the words and throw
+        # the speaker away, so the model read a room where it could not
+        # tell Jade's line from Damian's - and "what was she mad about"
+        # was unanswerable from the room it was asked in.
+        speaker = ""
+        try:
+            speaker = (person_entry(message.author) or {}).get("plain") or ""
+        except Exception:
+            speaker = ""
+        await db_add_message(scope, "user", content, name=speaker or None)
     except Exception as exc:
         print(f"could not store the message in {channel_id}: {exc}")
         return
@@ -457,6 +492,74 @@ def _reply_target(message) -> str:
     return author.display_name or author.name or ""
 
 
+def _reply_fact(message) -> str:
+    """What the message is a reply to, or what it mentions - as Discord sees it.
+
+    "you" - it replies to one of the bot's own messages, or it mentions
+    the bot. "somebody else" - it replies to another person in the room,
+    or it mentions one. "" - there is no reply and no mention.
+
+    This is the fact the deciding model was missing. Discord knows exactly
+    who a message is for, and the model had to work it out from the words
+    alone - which it can do, but not always. Measured over the real room:
+    without it the model stayed quiet on messages that were plainly for
+    the bot and answered messages that were plainly for the other person.
+    With it, it decides on the room's own words instead of guessing.
+
+    But it is not left to the model either. Told that a message was a
+    reply to somebody else, the model still answered half of them - it
+    read the fact and answered anyway ("the last message was for jade_m8,
+    not you - so i shouldn't answer. but since you..."). So the fact
+    decides in the code, where it is exact, and the model is asked only
+    about the messages Discord cannot place.
+    """
+    try:
+        if bot.user.mentioned_in(message):
+            return "you mentioned"
+    except Exception:
+        pass
+
+    ref = getattr(message, "referenced_message", None)
+    if ref is not None:
+        author = getattr(ref, "author", None)
+        if author is not None and getattr(author, "bot", False):
+            # One of the bot's own messages, or another bot's. Only the
+            # bot's own messages are for the bot.
+            #
+            # The bot's own user id is the ground truth here. The cache
+            # of its message ids is not: it is empty until the bot has
+            # sent something, and it is empty again after a restart, so
+            # a reply to the bot's own message from before the restart
+            # would have been read as a reply to somebody else - and the
+            # bot would have gone quiet on a message that was plainly
+            # for it.
+            try:
+                if int(getattr(author, "id", 0)) == int(bot.user.id):
+                    return "you"
+            except (TypeError, ValueError):
+                pass
+            channel_id = str(getattr(message.channel, "id", ""))
+            ref_id = getattr(ref, "id", None)
+            if ref_id and ref_id in BOT_MESSAGE_IDS.get(channel_id, set()):
+                return "you"
+            # Another bot's message. The bot does not answer for other
+            # bots, so this is a message for somebody else.
+            return "somebody else"
+        if author is not None:
+            return "somebody else"
+
+    # A mention of somebody who is not the bot: the message is for them.
+    mentions = getattr(message, "mentions", None) or []
+    for user in mentions:
+        try:
+            if int(getattr(user, "id", 0)) != int(bot.user.id):
+                return "somebody else mentioned"
+        except Exception:
+            continue
+
+    return ""
+
+
 def _answers_the_bot(message) -> bool:
     """Is this message for the bot?
 
@@ -477,11 +580,20 @@ def _answers_the_bot(message) -> bool:
     if ref is not None:
         author = getattr(ref, "author", None)
         if author is not None and getattr(author, "bot", False):
-            return True
-        ref_id = getattr(ref, "id", None)
-        channel_id = str(getattr(message.channel, "id", ""))
-        if ref_id and ref_id in BOT_MESSAGE_IDS.get(channel_id, set()):
-            return True
+            # Only the bot's own messages count. A reply to another
+            # bot's message is not an answer to the bot - the same
+            # mistake in the other direction, and the same fix: the
+            # bot's own user id is the ground truth, and the cache of
+            # its message ids is only a fallback for it.
+            try:
+                if int(getattr(author, "id", 0)) == int(bot.user.id):
+                    return True
+            except (TypeError, ValueError):
+                pass
+            ref_id = getattr(ref, "id", None)
+            channel_id = str(getattr(message.channel, "id", ""))
+            if ref_id and ref_id in BOT_MESSAGE_IDS.get(channel_id, set()):
+                return True
     return False
 
 
@@ -658,6 +770,14 @@ def proactive_status():
                    f"channel found: {status.get('channel', '?')}"
                    + (f"  error: {status.get('error')}"
                       if status.get("error") else ""))
+        # Which channel the news came from. The digest bot could post in
+        # one of the candidates and not the other, and a feed that reads
+        # one channel goes quiet without saying why.
+        for cid, numbers in (status.get("channels") or {}).items():
+            out.append(f"  channel {cid}: {numbers.get('parsed', 0)} digests "
+                       f"in {numbers.get('seen', 0)} posts"
+                       + (f"  ({numbers.get('error')})"
+                          if numbers.get("error") else ""))
         for item in items[:3]:
             try:
                 from newsfeed import brief
@@ -2048,7 +2168,51 @@ async def on_message(message):
             if decision.wait:
                 print(f"waiting in {channel_id}: the message looks unfinished")
                 return
-            if not decision.reply and not _model_decides(chat_on):
+
+            # What Discord says about this message: is it a reply to the
+            # bot, a reply to somebody else, a mention of somebody else,
+            # or nothing the structure can tell us.
+            #
+            # This decides the cases Discord can decide. Measured over the
+            # real room: the model, told the same fact, still answered
+            # half of the messages that were replies to the other person -
+            # it read the fact and answered anyway. So the exact fact is
+            # used here, in the code, and the model is asked only about
+            # the messages the structure cannot place.
+            fact = _reply_fact(message)
+            if fact in ("somebody else", "somebody else mentioned"):
+                await _store_room_message(message, channel_id)
+                print(f"staying quiet in {channel_id}: the message is for "
+                      f"somebody else ({fact})")
+                return
+
+            # Is the model the one deciding whether it speaks?
+            #
+            # Only for the messages Discord cannot place and the cheap
+            # scanner was not sure about, and only for the messages that
+            # could be a question or a request at all.
+            #
+            # The gate is what stops the bot answering every laugh in the
+            # room. Measured over the real room: asked about every message
+            # the scanner let pass, the deciding model answered ":)))???"
+            # and "Lol" - the exact thing the room complained about
+            # ("stop ur gibbering"). A message that is not a question and
+            # not a request never reaches the model, so the laughs, the
+            # "ok"s and the remarks in passing are settled here, in the
+            # code, where the answer is the same every time.
+            #
+            # And when the scanner was sure - it said this is for the bot,
+            # or this is somebody telling the bot how they are - the bot
+            # answers. The scanner was 15 out of 15 against the room's own
+            # labels; the deciding model was 12 out of 15, and it was the
+            # one talking itself out of answering messages meant for the
+            # bot. So the model is asked, not obeyed.
+            model_decides = False
+            if (_model_decides(chat_on) and not decision.reply
+                    and question_shaped(content)):
+                model_decides = True
+
+            if not decision.reply and not model_decides:
                 # The quick scanner says this message is not for the bot,
                 # and the model is not the one deciding. It still goes in
                 # the room's record: the model sees the whole room.
@@ -2100,6 +2264,8 @@ async def on_message(message):
                     news=await _read_news(),
                     preferred_model=room_model,
                     language=room_language,
+                    reply=fact,
+                    decides=model_decides,
                 )
             # The model read the room and decided this message was not for
             # it. Nothing is posted. The message stays in the room's

@@ -238,6 +238,13 @@ async def main_probe():
 
     # With the switch on, the model is given the whole room and says for
     # itself - and when it says nothing, nothing is said.
+    #
+    # But only for a message that could be a question or a request. The
+    # gate in front of the deciding model is what stops the bot answering
+    # every laugh in the room: measured over the real room, the deciding
+    # model answered ":)))???" and "Lol" - the exact thing the room
+    # complained about ("stop ur gibbering"). "mệt quá đi" is a remark
+    # and not a question, so it never gets that far.
     main.MODEL_DECIDES = True
     AGENT_CALLS.clear()
     AGENT_SILENT.append(True)
@@ -247,14 +254,31 @@ async def main_probe():
     finally:
         AGENT_SILENT.clear()
         main.MODEL_DECIDES = False
-    check("the model was asked anyway", len(AGENT_CALLS), 1)
+    check("a remark does not reach the deciding model", len(AGENT_CALLS), 0)
+    check("and nothing was said", len(message.channel.sent), 0)
+
+    # A question does reach it. The room complained that "Did u read all
+    # my message" was never answered, and that the bot then stayed quiet
+    # for fifteen minutes; this is the path that catches it.
+    VERDICTS["Did u read all my message"] = presence.Decision(
+        False, "not for the bot", shape="aside", from_classifier=True)
+    main.MODEL_DECIDES = True
+    AGENT_CALLS.clear()
+    AGENT_SILENT.append(True)
+    try:
+        message = FakeMessage("Did u read all my message", JADE)
+        await main.on_message(message)
+    finally:
+        AGENT_SILENT.clear()
+        main.MODEL_DECIDES = False
+    check("a question does reach the deciding model", len(AGENT_CALLS), 1)
     check("and it stayed quiet", len(message.channel.sent), 0)
 
     # The same message, and this time the model has something to say.
     main.MODEL_DECIDES = True
     AGENT_CALLS.clear()
     try:
-        message = FakeMessage("mệt quá đi", DAMIAN)
+        message = FakeMessage("Did u read all my message", JADE)
         await main.on_message(message)
     finally:
         main.MODEL_DECIDES = False

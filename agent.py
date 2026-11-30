@@ -745,15 +745,30 @@ def is_silence(text: str) -> bool:
     The whole reply has to be the word - or start with it, followed by
     nothing but blank lines. A sentence that happens to contain the
     word is an answer, not a refusal.
+
+    A footer does not count against it. The model has seen the room's
+    own replies, and every one of them ends with a small grey line
+    saying which model answered - so a model that refuses sometimes
+    signs the refusal the same way it signs an answer:
+
+        NO_REPLY
+        -# nvidia/nemotron-3.5-super-vl-120b-a12b
+
+    That is still a refusal. Reading it as an answer would post the
+    word NO_REPLY in the room, which is the one thing the refusal is
+    meant to prevent.
     """
     stripped = (text or "").strip()
     if not stripped:
         return False
-    first = stripped.split("\n", 1)[0].strip().strip("*_`~ ").upper()
+    lines = [line for line in stripped.splitlines() if line.strip()]
+    if not lines:
+        return False
+    first = lines[0].strip().strip("*_`~ ").upper()
     if first not in SILENCE_MARKERS:
         return False
-    rest = stripped.split("\n", 1)[1] if "\n" in stripped else ""
-    return not rest.strip()
+    rest = [line for line in lines[1:] if not line.strip().startswith("-#")]
+    return not rest
 
 
 def repeats_history(answer: str, prior: list) -> bool:
@@ -1548,7 +1563,8 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
                                    speaker=None, roster=None, shape: str = "",
                                    bot_name: str = "", bot_aliases=(),
                                    write_scopes=None, news=None,
-                                   preferred_model: str = "", language: str = ""):
+                                   preferred_model: str = "", language: str = "",
+                                   reply: str = "", decides: bool | None = None):
     """Answer a message, persist the exchange, and return the answer plus metadata.
 
     `scopes` are the context keys to read from. A channel with more than one
@@ -1592,6 +1608,18 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
     few lines of chat rather than off what had been asked for. An
     explicit request is a rule, and it goes into the prompt next to the
     message.
+
+    `reply` is what the message being answered is a reply to: "you",
+    "somebody else", or "". Discord knows this exactly, and the model
+    was left to guess it from the words alone. It is a fact, and it goes
+    into the prompt with the decision.
+
+    `decides` says whether this turn's model is the one deciding whether
+    the bot answers. It is None when the caller has no opinion, and then
+    the global MODEL_DECIDES switch decides. It is False for the
+    messages that are plainly for the bot: there is nothing to decide,
+    so the model is not asked, and it cannot talk itself out of
+    answering.
     """
     _check_delegation_tool()
     scopes = [str(s) for s in (scopes or [user_id]) if s]
@@ -1667,7 +1695,7 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
                                         bot_aliases=bot_aliases,
                                         news=news)}
     ]
-    messages.extend(history_to_messages(history))
+    messages.extend(history_to_messages(history, show_names=shared))
 
     # If the user attached pictures, hand them to the vision model.
     content = user_message
@@ -1681,8 +1709,20 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
             content = user_message
             stored = user_message
 
+    # Who said the message. In a room the model has to know that, because
+    # the answer depends on it: the same words from Jade and from Damian
+    # are two different messages, and the kinship terms are not
+    # interchangeable.
+    speaker_name = ""
+    if speaker:
+        speaker_name = str(speaker.get("plain") or speaker.get("name") or "").strip()
+
+    if shared and speaker_name and not content.startswith(f"{speaker_name}:"):
+        content = f"{speaker_name}: {content}"
+
     messages.append({"role": "user", "content": content})
-    await db_add_message(write_scope, "user", stored)
+    await db_add_message(write_scope, "user", stored,
+                         name=(speaker_name or None) if shared else None)
 
     # The register decision, as the last thing before the question. Without
     # it, a conversation that has been personal for a while pulls the next
@@ -1691,9 +1731,16 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
     try:
         from prompts import turn_note
 
+        # Is this turn's model the one deciding whether the bot speaks?
+        # The caller knows: for the messages Discord can place, there is
+        # nothing to decide, and a model that is asked to decide a
+        # message that is plainly for it sometimes talks itself out of
+        # answering.
+        the_model_decides = MODEL_DECIDES if decides is None else bool(decides)
         messages.insert(len(messages) - 1, {"role": "system",
-                                            "content": turn_note(MODEL_DECIDES,
-                                                                 language)})
+                                            "content": turn_note(the_model_decides,
+                                                                 language,
+                                                                 reply=reply)})
     except Exception as exc:
         print(f"could not add the turn note: {exc}")
 

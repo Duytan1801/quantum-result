@@ -1604,6 +1604,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # lines away makes the bot quiet; one that can change them makes it
     # interesting.
     first_line = text
+    rewritten = False
     again = await _same_remark(text, said_before, bot_name=bot_name)
     if again:
         print(f"proactive: the self-check says {first_line!r} is a remark "
@@ -1663,6 +1664,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
                           now)
             await save_state(channel_id)
             return ""
+        rewritten = True
 
     line = clean_line(text)
     if not line:
@@ -1694,7 +1696,17 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
                  f"{target} - about: {' '.join(sorted(topic_words(line)))}")
     # And keep the whole state, so a deploy does not wipe the memory of
     # having spoken and start the flood over.
-    note_decision(channel_id, f"said - {line}", now)
+    #
+    # A line that was written again is said as one, but the record says
+    # what happened: the filter changed the line rather than only
+    # throwing it away, and that is worth being able to see.
+    if rewritten:
+        note_decision(channel_id,
+                      f"rewritten - {first_line!r} was a remark the room had "
+                      f"already heard, so she said something else: {line}",
+                      now)
+    else:
+        note_decision(channel_id, f"said - {line}", now)
     await save_state(channel_id)
     print(f"proactive: said something in {channel_id}: {line}")
     return line

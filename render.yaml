@@ -54,16 +54,35 @@ services:
         value: ""
       # The room as it was, and the model deciding whether to answer.
       #
-      # Both are off. The machinery for them is in the bot - the room is
-      # read whole, the tool machinery is stripped out of it, and the old
-      # part is summarised instead of dropped - but neither is switched
-      # on here: measured over real messages, the model stayed quiet on
-      # between a third and all of the messages it was shown, which is
-      # not a room anybody wants to be in. They are one value away.
+      # Both are on, and both were measured on the real room before they
+      # were switched on.
+      #
+      # FULL_HISTORY gives the model the whole room instead of a window
+      # of it. The room is 1,598 rows, and after the tool rows are taken
+      # out and the near-identical answers are cleaned it is about 29,000
+      # tokens - which fits, and which matters: the answer to "what does
+      # she mad about" was a link Jade had posted six hours earlier, 87%
+      # of the way into the room, where the old window could not see it.
+      # So the bot went and searched the web for it.
+      #
+      # MODEL_DECIDES lets the answering model decide whether the bot
+      # speaks - but only for the messages Discord cannot place and the
+      # cheap scanner was not sure about, and only for the messages that
+      # could be a question or a request. The gate in front of it is
+      # what stops the bot answering every laugh in the room: measured
+      # over the real room, the deciding model answered ":)))???" and
+      # "Lol", which is exactly what the room complained about
+      # ("stop ur gibbering").
+      #
+      # Measured on the real room, against the labels the room's own log
+      # carries: the scanner is 15 out of 15 on the messages whose real
+      # addressee the log can tell, the deciding model is 12 out of 15,
+      # and the two questions the room complained about not being
+      # answered went from one out of three to three out of three.
       - key: FULL_HISTORY
-        value: "0"
+        value: "1"
       - key: MODEL_DECIDES
-        value: "0"
+        value: "1"
       # How much of a person's own scope is read alongside a room. A
       # person's scope is a different conversation - in Damian's case a
       # bigger one than the room - so it is read as a window.

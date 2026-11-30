@@ -238,7 +238,7 @@ def sanitize_history(history: list) -> list:
     return out
 
 
-def history_to_messages(history: list) -> list:
+def history_to_messages(history: list, show_names: bool = False) -> list:
     """Rebuild API messages from stored conversation rows.
 
     Two things can break a request:
@@ -247,6 +247,18 @@ def history_to_messages(history: list) -> list:
       * an assistant turn whose tool_calls have no results, which happens when
         the fetched window cuts the conversation in the middle of a tool-call
         group. The API rejects that too, so those calls are stripped.
+
+    `show_names` puts the speaker's name in front of what they said. In a
+    room it is the difference between a conversation and a stream of
+    messages: the room's record kept the words but not the person who said
+    them, so the model could not tell Jade's line from Damian's. That is
+    what makes "what was she mad about" unanswerable from the room, and
+    what makes the kinship terms - Jade is "em", Damian is "anh" - a guess
+    instead of a fact.
+
+    In a private chat the name is left off: the system prompt already says
+    who the bot is talking to, and repeating it on every line of their own
+    history is noise.
     """
     # Which tool calls actually have a result stored?
     answered = {row.get("tool_call_id") for row in history if row.get("tool_call_id")}
@@ -255,7 +267,15 @@ def history_to_messages(history: list) -> list:
     pending_tool_ids = set()
     for row in history:
         role = row.get("role")
-        msg = {"role": role, "content": row.get("content") or ""}
+        content = row.get("content") or ""
+
+        # Who said it, when the room has more than one person in it.
+        if show_names and role == "user":
+            speaker = str(row.get("name") or "").strip()
+            if speaker and not content.startswith(f"{speaker}:"):
+                content = f"{speaker}: {content}"
+
+        msg = {"role": role, "content": content}
 
         if role == "assistant" and row.get("tool_calls"):
             calls = [tc for tc in row["tool_calls"] if tc.get("id") in answered]

@@ -340,6 +340,101 @@ full pass, and after that only the messages that arrived since the last
 summary are summarised and appended. That turns a 30-second step into a couple
 of seconds, and it keeps the bot responsive once the conversation is long.
 
+### The room keeps who said what
+
+The room's record kept the words and threw the speaker away. Every row in a
+shared channel was a `user` row, so the model read Jade's line and Damian's
+line as the same person talking — and in a room with two people in it, that
+is not a detail. It is why "what was she mad about?" could not be answered
+from the room, and why the kinship terms were a guess: Jade is "em", Damian
+is "anh", and a model that cannot tell the two lines apart cannot tell which
+term belongs to whom.
+
+The speaker's name now goes into the row with their message, and the prompt
+puts it in front of what they said:
+
+```
+jade_m8: e noi vai cai a nghe toi cung hang nhip vay
+Lain: Ddcmmmm
+```
+
+The bot's own lines stay unmarked, so the model can tell who is talking and
+who is speaking. In a private chat the name is left off: the system prompt
+already says who the bot is talking to, and repeating it on every line of
+somebody's own history is noise.
+
+### Who the message is for
+
+Discord knows exactly who a message is for, and the bot was making the model
+guess it from the words alone. Measured over the real room, the guess was
+wrong often enough to matter — so the exact fact is used, and it decides
+where it can:
+
+- a reply to one of the bot's own messages, or a mention of the bot, is for
+  the bot;
+- a reply to somebody else, or a mention of somebody else, is not;
+- a message with no reply and no mention is the one case where judgement is
+  needed, and that is where the model is asked.
+
+The model was not trusted with the first two either. Told that a message was
+a reply to somebody else, it still answered half of them — it read the fact
+and answered anyway ("the last message was for jade_m8, not you — so i
+shouldn't answer. but since you..."). So the fact decides in the code, where
+it is exact, and the model decides only what Discord cannot place.
+
+### The whole room, and who decides
+
+`FULL_HISTORY=1` gives the model the room as it was, not a window of it: the
+beginning of the room is visible, and so are the people in the part of it the
+bot had already answered. Measured on the live room, the record is 1,598 rows,
+and after the tool rows are taken out and the near-identical answers are
+cleaned it is about **29,000 tokens** — which fits, and which matters more than
+the number suggests.
+
+The reason is a complaint. On the 30th of November Jade asked "lain, what does
+she mad about", and the bot went and searched the web for it. The answer was
+`https://pointerpointer.com/`, which Jade had posted **six hours earlier, 87%
+of the way into the room** — far outside the old 300-row window, which covers
+the last twelfth of it. The whole room fits in the context, so the answer is
+simply there to be read.
+
+`MODEL_DECIDES=1` lets the answering model decide whether the bot speaks. It
+is given the whole room, and it can answer with `NO_REPLY` and say nothing.
+
+Both were measured on the real room before they were switched on, and the
+ground truth comes from the log rather than from opinion: if the next message
+replies to one, it was for that person; if the bot replies to one, it was for
+the bot. That labels 36 messages as the bot's and 22 as somebody else's.
+
+| what is measured | the scanner alone | the deciding model alone |
+|---|---|---|
+| the 15 messages the log can label | **15 / 15** | 12 / 15 |
+| the three messages the room complained about | 1 / 3 | 1 / 3 |
+
+The deciding model, asked on its own, was *worse* than the cheap scanner — and
+it was the one answering ":)))???", "Lol" and "=))))))))))", which is exactly
+what the room complained about ("stop ur gibbering"). So it is not asked about
+everything. The order is:
+
+1. **Discord's own structure decides what it can decide.** A reply to the bot,
+   or a mention of the bot, is for the bot. A reply to somebody else, or a
+   mention of somebody else, is not. That is exact, it is free, and the model
+   was measured to ignore it when it was only told — it read the fact and
+   answered anyway ("the last message was for jade_m8, not you — so i shouldn't
+   answer. but since you...").
+2. **The cheap scanner** reads the last ten messages and says whether the
+   message is for the bot. It was 15 out of 15 on the labelled set, and it is
+   what keeps the bot out of the other people's conversation.
+3. **A deterministic gate.** A message that is neither a question nor a request
+   never goes any further — the laughs, the "ok"s and the remarks in passing are
+   settled in the code, where the answer is the same every time. This is what
+   stops the deciding model answering every ":)))" in the room.
+4. **The deciding model**, with the whole room in front of it, answers the rest.
+
+Measured end to end, the same pipeline scores **15 / 15** on the labelled set,
+answers **3 / 3** of the room's complaints (was 1 / 3), and leaves every
+reaction in the room alone.
+
 ### What the bot said when nobody asked
 
 The bot starts conversations by itself: it reads the room, finds a moment, and

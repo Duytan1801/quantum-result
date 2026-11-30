@@ -659,6 +659,159 @@ async def test_the_line_is_written_again_when_it_is_the_same_remark():
     check("and nothing came back", line, "")
 
 
+def test_the_room_keeps_who_said_what():
+    print()
+    print("=" * 70)
+    print("THE ROOM KEEPS WHO SAID WHAT")
+    print("=" * 70)
+
+    import context
+
+    rows = [
+        {"role": "user", "content": "e noi vai cai a nghe toi cung hang nhip",
+         "name": "jade_m8"},
+        {"role": "assistant", "content": "anh nghe roi", "name": None},
+        {"role": "user", "content": "Ddcmmmm", "name": "Lain"},
+    ]
+
+    in_room = context.history_to_messages(rows, show_names=True)
+    check("the speaker is in front of what she said",
+          in_room[0]["content"], "jade_m8: e noi vai cai a nghe toi cung hang nhip")
+    check("the bot's own lines stay unmarked",
+          in_room[1]["content"], "anh nghe roi")
+    check("and the other person's line is marked too",
+          in_room[2]["content"], "Lain: Ddcmmmm")
+
+    private = context.history_to_messages(rows, show_names=False)
+    check("in a private chat the name is left off",
+          private[0]["content"], "e noi vai cai a nghe toi cung hang nhip")
+
+    # And the name is not written twice.
+    twice = context.history_to_messages(
+        [{"role": "user", "content": "jade_m8: hello", "name": "jade_m8"}],
+        show_names=True)
+    check("a name that is already there is not repeated",
+          twice[0]["content"], "jade_m8: hello")
+
+
+def test_the_deciding_model_is_told_who_the_message_is_for():
+    print()
+    print("=" * 70)
+    print("THE DECIDING MODEL IS TOLD WHO THE MESSAGE IS FOR")
+    print("=" * 70)
+
+    import prompts
+
+    # Discord knows exactly who a message replies to. The model was not
+    # being told, so it had to guess from the words - and measured over
+    # the real room it guessed wrong often enough to matter.
+    to_you = prompts.turn_note(True, "", reply="you")
+    check_true("a reply to the bot is said to be a reply to the bot",
+               "reply to one of YOUR OWN messages" in to_you)
+    check_true("and that it is addressed to the bot",
+               "addressed to you" in to_you)
+
+    to_other = prompts.turn_note(True, "", reply="somebody else")
+    check_true("a reply to somebody else is said to be one",
+               "reply to SOMEBODY ELSE" in to_other)
+    check_true("and that it is not for the bot",
+               "not addressed to you" in to_other)
+    check_true("and that the answer is silence",
+               "NO_REPLY" in to_other)
+
+    mentioned = prompts.turn_note(True, "", reply="somebody else mentioned")
+    check_true("a mention of somebody else is said to be one",
+               "mentions SOMEBODY ELSE" in mentioned)
+
+    you_mentioned = prompts.turn_note(True, "", reply="you mentioned")
+    check_true("a mention of the bot is said to be one",
+               "mentions YOU" in you_mentioned)
+
+    # With no reply target the note is the plain one: the model has to
+    # read the room and decide for itself.
+    plain = prompts.turn_note(True, "", reply="")
+    check_true("with no reply target there is no fact to give",
+               "Discord says exactly that" not in plain)
+    check_true("but the decision is still asked for",
+               "is the LAST message in the conversation for Lain" in plain)
+
+    # And the fact is a fact, not an instruction to answer: the note
+    # still says the decision is the model's.
+    check_true("the model still decides",
+               "Before you write anything, decide this" in to_other)
+
+
+def test_the_gate_in_front_of_the_deciding_model():
+    print()
+    print("=" * 70)
+    print("THE GATE IN FRONT OF THE DECIDING MODEL")
+    print("=" * 70)
+
+    import presence
+
+    # The deciding model is asked about the messages the cheap scanner
+    # was not sure about. It is not asked about all of them: measured
+    # over the real room it answered ":)))???", "Lol" and "=))))))))))" -
+    # the exact thing the room complained about ("stop ur gibbering").
+    # So a message that is neither a question nor a request never
+    # reaches it, and the test is settled in the code.
+    for text in ("Did u read all my message", "tell me pls",
+                 "whats that smirking", "can you look up the Nvidia earnings",
+                 "Search again pls", "lain, what does she mad about",
+                 "Whats hochiminh city temperature"):
+        check_true(f"a question reaches the model: {text[:34]!r}",
+                   presence.question_shaped(text))
+
+    for text in (":)))???", "=))))))))))", "Lol", "Its hot af",
+                 "Nothing serious", "ok", "Con hư tại cha", "a^x",
+                 "=))) a thich bai nao k", "newlife crisis", "Im yappin alot",
+                 "On 28/11", "No be4 that =)))", "ukm", "E nho anh vai"):
+        check_true(f"a remark does not: {text[:34]!r}",
+                   not presence.question_shaped(text))
+
+    # A message with no letters in it is a face, a laugh or a keyboard
+    # mash - never a question, even when it ends in a question mark.
+    check_true("a row of brackets is not a question",
+               not presence.question_shaped(":)))???"))
+    check_true("and neither is a row of question marks",
+               not presence.question_shaped("???"))
+
+    # The gate has to be the same answer every time. It is a test, not a
+    # model call, so there is nothing to be uncertain about.
+    check_true("the same message gives the same answer",
+               presence.question_shaped("Did u read all my message")
+               == presence.question_shaped("Did u read all my message"))
+
+
+def test_the_deciding_model_is_asked_about_the_right_messages():
+    print()
+    print("=" * 70)
+    print("THE DECIDING MODEL IS ASKED ABOUT THE RIGHT MESSAGES")
+    print("=" * 70)
+
+    import prompts
+
+    # The note used to be written entirely in terms of the bot's NAME,
+    # and the room's complaint was the opposite failure: Jade asked
+    # "Did u read all my message" and the bot said nothing, and then
+    # stayed quiet for fifteen minutes while she asked again.
+    note = prompts.turn_note(True, "")
+    check_true("a question about what the bot has seen is for the bot",
+               "A question about what Lain has seen is a question for Lain"
+               in note)
+    check_true("even without the bot's name",
+               "even when it does not use Lain's name" in note)
+    check_true("and a message that goes on what the bot was saying",
+               "goes on something Lain was talking about" in note)
+
+    # And the other side is still there: the room's history is full of
+    # the bot answering Jade's personal messages.
+    check_true("the other people talking to each other is still silence",
+               "the other people in the room are talking to each other" in note)
+    check_true("and the refusal is still a single word",
+               "single word NO_REPLY" in note)
+
+
 async def run_tests():
     await test_the_state_survives_a_restart()
     await test_there_is_no_cap_on_how_often_it_speaks()
@@ -672,6 +825,10 @@ async def run_tests():
     test_the_language_of_the_room()
     await test_the_same_point_is_caught_even_in_another_language()
     await test_the_line_is_written_again_when_it_is_the_same_remark()
+    test_the_room_keeps_who_said_what()
+    test_the_deciding_model_is_told_who_the_message_is_for()
+    test_the_gate_in_front_of_the_deciding_model()
+    test_the_deciding_model_is_asked_about_the_right_messages()
 
     print()
     print("=" * 70)

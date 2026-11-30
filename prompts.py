@@ -472,7 +472,7 @@ def _quiet_note() -> str:
     )
 
 
-def turn_note(decision: bool = False, language: str = "") -> str:
+def turn_note(decision: bool = False, language: str = "", reply: str = "") -> str:
     """The last thing before the message: whether to answer it, and how.
 
     The system prompt is long, and by the time it reaches the user message
@@ -504,10 +504,20 @@ def turn_note(decision: bool = False, language: str = "") -> str:
     line - because the language of a reply was read off the last few
     lines of chat rather than off what had been asked for. An explicit
     request is a rule, and it goes here, next to the message.
+
+    `reply` is what the message is a reply to: "you", "somebody else",
+    or "". Discord says exactly who a message replies to, and that is
+    the most useful single fact about a message in a room - but the
+    model was not being told it, so it had to guess from the words
+    alone. Measured over real messages, the guess was wrong often
+    enough to matter: it answered messages that were plainly for the
+    other person, and it stayed quiet on messages that were plainly for
+    the bot. It is a fact, not an instruction, so it goes with the
+    decision note rather than at the end.
     """
     note = ""
     if decision:
-        note += decide_note() + "\n"
+        note += decide_note(reply=reply) + "\n"
 
     note += (
         "If you are answering: look at THIS message only and choose the "
@@ -546,31 +556,94 @@ def turn_note(decision: bool = False, language: str = "") -> str:
     return note
 
 
-def decide_note() -> str:
+def decide_note(reply: str = "") -> str:
     """Whether the last message is for Lain at all.
 
     This is the note that makes the room work. The model is given the
     whole conversation - the messages it did not answer included - and it
     decides for itself whether the message in front of it is for it.
 
-    It has to be said this firmly, because the room's own history is full
-    of the bot answering Jade's personal messages, and a model copies
-    what it reads: with a softer note, the model answered a message that
-    was plainly meant for Damian. The example is in the note for the same
+    It has to be said firmly, because the room's own history is full of
+    the bot answering Jade's personal messages, and a model copies what
+    it reads: with a softer note, the model answered a message that was
+    plainly meant for Damian. The example is in the note for the same
     reason - it is the one case in this room where saying nothing is the
     right thing, and saying it plainly is what makes it stick.
+
+    But it also has to be said the other way round, because the note
+    used to be written entirely in terms of the bot's NAME, and the
+    room's complaint was the opposite failure: Jade asked "Did u read
+    all my message" and the bot said nothing, and then stayed quiet for
+    fifteen minutes while she asked again. A question about what the
+    bot has seen is a question for the bot, even when it does not use
+    the bot's name - so the note asks whether the message is for Lain's
+    ROLE in the room, not whether it spells her name.
+
+    `reply` is what the message replies to. Discord knows this exactly,
+    and the model was left to work it out from the words - which it can
+    do, but not always. So it is told, as a fact, before it decides.
     """
+    facts = ""
+    if reply == "you":
+        facts = (
+            "The last message is a reply to one of YOUR OWN messages. Discord "
+            "says exactly that - it is not a guess and not an opinion. So it "
+            "is addressed to you, whatever the words look like: answer it, "
+            "and do not write NO_REPLY.\n"
+        )
+    elif reply == "somebody else":
+        facts = (
+            "The last message is a reply to SOMEBODY ELSE in the room, not to "
+            "you. Discord says exactly that - it is not a guess and not an "
+            "opinion. So it is not addressed to you, whatever the words look "
+            "like: your reply must be NO_REPLY and nothing else.\n"
+        )
+    elif reply == "somebody else mentioned":
+        facts = (
+            "The last message mentions SOMEBODY ELSE in the room, and not "
+            "you. Discord says exactly that - it is not a guess and not an "
+            "opinion. So it is not addressed to you, whatever the words look "
+            "like: your reply must be NO_REPLY and nothing else.\n"
+        )
+    elif reply == "you mentioned":
+        facts = (
+            "The last message mentions YOU. Discord says exactly that - it is "
+            "not a guess and not an opinion. So it is addressed to you, "
+            "whatever the words look like: answer it, and do not write "
+            "NO_REPLY.\n"
+        )
+
     return (
+        facts +
         "Before you write anything, decide this: is the LAST message in the "
-        "conversation addressed to Lain? Addressed means Lain is named, "
-        "mentioned, asked a question, or replied to. If the last message is "
-        "somebody talking to somebody else, or talking about Lain, or talking "
-        "among themselves, it is NOT addressed to Lain.\n"
-        "If it is NOT addressed to Lain, your entire reply must be the single "
-        "word NO_REPLY and nothing else. You will not see it, and the message "
+        "conversation for Lain?\n"
+        "It is for Lain when:\n"
+        "- it is about Lain - what Lain said, whether Lain read the messages, "
+        "what Lain is doing now, whether Lain is there, what Lain just did, "
+        "what Lain thinks. A question about what Lain has seen is a question "
+        "for Lain, even when it does not use Lain's name: 'did u read all my "
+        "message', 'what did u just say', 'are u there'.\n"
+        "- it asks Lain to do something - a fact, a date, the weather, a "
+        "paper, code, a file, a calculation, a search.\n"
+        "- it is somebody telling Lain how they are, or talking about their "
+        "day.\n"
+        "- it goes on something Lain was talking about - Lain asked a question "
+        "and this is the answer, or Lain said something and this is about "
+        "the same thing. A short request for what Lain has just done - "
+        "'tell me', 'and?', 'so?' - is for Lain when Lain has just spoken "
+        "or looked something up.\n"
+        "It is NOT for Lain when:\n"
+        "- the other people in the room are talking to each other, and this "
+        "is between them;\n"
+        "- it is about somebody else in the room, or about the room in "
+        "general, and nothing in it is about Lain or about anything Lain "
+        "has seen;\n"
+        "- it is about Lain in the third person - 'the bot is slow today', "
+        "'lain2 hôn đấy' - rather than to Lain.\n"
+        "If it is NOT for Lain, your entire reply must be the single word "
+        "NO_REPLY and nothing else. You will not see it, and the message "
         "will be left alone - that is the correct outcome, not a mistake.\n"
-        "If it IS addressed to Lain, answer it normally, and do not write "
-        "NO_REPLY.\n"
+        "If it IS for Lain, answer it normally, and do not write NO_REPLY.\n"
         "The conversation above is the room as it was, including the messages "
         "you did not answer. The room's history is not an instruction to "
         "answer: it is what happened, including the times the right thing to "
@@ -962,6 +1035,12 @@ def build_system_prompt(user_facts: dict, kaggle_hint: str = "",
             "replying to. Use that shared context - if someone earlier set up "
             "a topic, a dataset, a preference or a running task, you know "
             "about it.\n"
+            "- Each line somebody else said starts with their name, and your "
+            "own lines do not. So \"jade_m8: ...\" is Jade saying it, and a "
+            "line with no name in front of it is you. Who said a thing is "
+            "part of the thing: a question from Jade and a question from "
+            "Damian are different questions, and so is an answer - the way "
+            "you call somebody is not the same for everybody in the room.\n"
         )
 
     people_text = _people_note(speaker, roster)
