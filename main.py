@@ -429,6 +429,34 @@ def _reply_target(message) -> str:
     return author.display_name or author.name or ""
 
 
+def _answers_the_bot(message) -> bool:
+    """Is this message for the bot?
+
+    A mention, a reply to one of the bot's own messages, or a message in
+    a private chat. It is what decides whether the bot's unprompted line
+    was answered - a message in the room that was for somebody else is
+    not an answer, and counting it as one is what let the bot keep
+    talking into a conversation that was not with it.
+    """
+    if getattr(message.author, "bot", False):
+        return False
+    try:
+        if bot.user.mentioned_in(message):
+            return True
+    except Exception:
+        pass
+    ref = getattr(message, "referenced_message", None)
+    if ref is not None:
+        author = getattr(ref, "author", None)
+        if author is not None and getattr(author, "bot", False):
+            return True
+        ref_id = getattr(ref, "id", None)
+        channel_id = str(getattr(message.channel, "id", ""))
+        if ref_id and ref_id in BOT_MESSAGE_IDS.get(channel_id, set()):
+            return True
+    return False
+
+
 def _remember_bot_messages(channel_id: str, messages) -> None:
     """Record the bot's own message ids, so replies to them are noticed."""
     ids = BOT_MESSAGE_IDS.setdefault(channel_id, set())
@@ -546,6 +574,16 @@ def proactive_status():
         # otherwise invisible.
         subjects = ", ".join(state.subjects) or "none"
         out.append(f"    subjects: {subjects}")
+        # The state the bot keeps about its own behaviour: how many lines
+        # nobody answered, how many it said this hour, whether the room
+        # told it to be quiet, and the language it was told to use.
+        quiet_for = 0
+        if state.silenced_until > now:
+            quiet_for = int((state.silenced_until - now) / 60)
+        hour = len([t for t in state.hour_stamps if now - t < 3600])
+        out.append(f"    unanswered: {state.ignored}  this hour: {hour}  "
+                   f"quiet for: {quiet_for}m  "
+                   f"language: {state.language or 'the room itself'}")
         try:
             model = asyncio.run(_room_model(cid))
         except Exception:
@@ -1230,7 +1268,7 @@ async def _tick_once():
 
     Most of this ends in silence. That is the point of it.
     """
-    from proactive import (awaiting_reply, gate, speak_once, state_for)
+    from proactive import (gate, load_state, save_state)
     from storage import db_list_chat_channels
 
     now = time.time()
@@ -1250,95 +1288,114 @@ async def _tick_once():
         if is_detached(cid):
             continue
 
-        # Proactive talking can be switched off for a room - by the button,
-        # or by hand in the database. It is on unless somebody has turned
-        # it off, and if the setting cannot be read the bot stays quiet:
-        # talking when it was told not to is the worse mistake.
+        # The bot's own record of this room. It is stored in the
+        # database, so a deploy - and the bot is deployed whenever it is
+        # changed - does not wipe the memory of having spoken. Without
+        # it, every deploy started the flood over: the bot came back
+        # with no memory of its last line and said something else.
+        await load_state(cid)
         try:
-            if not await db_is_proactive_enabled(cid):
-                print(f"proactive: skipping {cid} - proactive talking is off there")
-                continue
-        except Exception as exc:
-            print(f"proactive: the setting for {cid} could not be read ({exc}) "
-                  f"- staying quiet")
-            continue
+            await _tick_channel(cid, news, now)
+        finally:
+            # Whatever happened, the state goes back into the database:
+            # the gap, the subjects, the burst count, and the counter of
+            # unprompted lines nobody answered.
+            await save_state(cid)
 
-        channel = bot.get_channel(int(cid))
-        if channel is None:
-            continue
 
-        # Is this a room? The in-memory map is empty after a deploy
-        # until somebody messages, so the tick used to skip every
-        # channel - and a room where nobody has said anything since
-        # the deploy is exactly the room the bot is here for. The
-        # database and the channel's own history know whether this has
-        # been a room before, so the tick asks them.
-        try:
-            shared = await _channel_is_shared(cid, channel)
-        except Exception as exc:
-            print(f"proactive: could not check whether {cid} is a room: {exc}")
-            shared = SHARED_CHANNELS.get(str(cid), False)
-        if not shared:
-            continue
+async def _tick_channel(cid: str, news, now: float) -> None:
+    """One room: should the bot say something, and does it?"""
+    from proactive import (awaiting_reply, gate, speak_once, state_for)
 
-        # If the bot spoke first and nobody answered, the next attempt
-        # waits longer. The counter only moves when somebody asks, so
-        # a room that nobody is in would otherwise get a message every
-        # two minutes, all night.
-        awaiting_reply(cid, now)
+    # Proactive talking can be switched off for a room - by the button,
+    # or by hand in the database. It is on unless somebody has turned
+    # it off, and if the setting cannot be read the bot stays quiet:
+    # talking when it was told not to is the worse mistake.
+    try:
+        if not await db_is_proactive_enabled(cid):
+            print(f"proactive: skipping {cid} - proactive talking is off there")
+            return
+    except Exception as exc:
+        print(f"proactive: the setting for {cid} could not be read ({exc}) "
+              f"- staying quiet")
+        return
 
-        # When the room was last talked in, from the channel itself.
-        #
-        # The in-memory state only knows about the messages that arrived
-        # while the bot was running, so after a restart - and the bot is
-        # restarted every time it is deployed - it thought nobody had
-        # spoken in days, and stayed quiet. The channel knows better.
-        last_human = await _last_human_at(channel)
-        if last_human:
-            state = state_for(cid)
-            state.last_human = max(state.last_human, last_human)
+    channel = bot.get_channel(int(cid))
+    if channel is None:
+        return
 
-        ok, why = gate(cid, now=now)
-        if not ok:
-            print(f"proactive: skipping {cid} - {why}")
-            continue
+    # Is this a room? The in-memory map is empty after a deploy
+    # until somebody messages, so the tick used to skip every
+    # channel - and a room where nobody has said anything since
+    # the deploy is exactly the room the bot is here for. The
+    # database and the channel's own history know whether this has
+    # been a room before, so the tick asks them.
+    try:
+        shared = await _channel_is_shared(cid, channel)
+    except Exception as exc:
+        print(f"proactive: could not check whether {cid} is a room: {exc}")
+        shared = SHARED_CHANNELS.get(str(cid), False)
+    if not shared:
+        return
 
-        # Do not talk over a turn that is already happening.
-        if _channel_lock(cid).locked():
-            print(f"proactive: skipping {cid} - the bot is busy")
-            continue
+    # If the bot spoke first and nobody answered, the next attempt
+    # waits longer. The counter only moves when somebody asks, so
+    # a room that nobody is in would otherwise get a message every
+    # two minutes, all night.
+    awaiting_reply(cid, now)
 
-        try:
-            # A wide window, because in a room that has gone quiet the
-            # last dozen messages are the bot talking to itself. The
-            # reading of the room keeps the people and a couple of her
-            # own lines, so the people have to be in the window to begin
-            # with - and they are the voice anchor, and the language.
-            lines = await _recent_messages(channel, limit=30)
-            roster = await _channel_roster(cid, channel)
-            own_name = bot_canonical_name(bot.user)
-            own_aliases = tuple(n for n in bot_name_variants(bot.user)
-                                 if n.lower() != own_name.lower())
+    # When the room was last talked in, from the channel itself.
+    #
+    # The in-memory state only knows about the messages that arrived
+    # while the bot was running, so after a restart - and the bot is
+    # restarted every time it is deployed - it thought nobody had
+    # spoken in days, and stayed quiet. The channel knows better.
+    last_human = await _last_human_at(channel)
+    if last_human:
+        state = state_for(cid)
+        state.last_human = max(state.last_human, last_human)
 
-            async with _channel_lock(cid):
-                line = await speak_once(
-                    channel_id=cid,
-                    channel=channel,
-                    bot=bot,
-                    bot_name=own_name,
-                    bot_aliases=own_aliases,
-                    roster=roster,
-                    lines=lines,
-                    people=roster_line(roster),
-                    channel_name=getattr(channel, "name", cid),
-                    now=now,
-                    news=news,
-                    model=await _room_model(cid),
-                )
-            if line:
-                LAST_BOT_REPLY[cid] = time.time()
-        except Exception as exc:
-            print(f"proactive: could not speak in {cid}: {exc}")
+    ok, why = gate(cid, now=now)
+    if not ok:
+        print(f"proactive: skipping {cid} - {why}")
+        return
+
+    # Do not talk over a turn that is already happening.
+    if _channel_lock(cid).locked():
+        print(f"proactive: skipping {cid} - the bot is busy")
+        return
+
+    try:
+        # A wide window, because in a room that has gone quiet the
+        # last dozen messages are the bot talking to itself. The
+        # reading of the room keeps the people and a couple of her
+        # own lines, so the people have to be in the window to begin
+        # with - and they are the voice anchor, and the language.
+        lines = await _recent_messages(channel, limit=30)
+        roster = await _channel_roster(cid, channel)
+        own_name = bot_canonical_name(bot.user)
+        own_aliases = tuple(n for n in bot_name_variants(bot.user)
+                             if n.lower() != own_name.lower())
+
+        async with _channel_lock(cid):
+            line = await speak_once(
+                channel_id=cid,
+                channel=channel,
+                bot=bot,
+                bot_name=own_name,
+                bot_aliases=own_aliases,
+                roster=roster,
+                lines=lines,
+                people=roster_line(roster),
+                channel_name=getattr(channel, "name", cid),
+                now=now,
+                news=news,
+                model=await _room_model(cid),
+            )
+        if line:
+            LAST_BOT_REPLY[cid] = time.time()
+    except Exception as exc:
+        print(f"proactive: could not speak in {cid}: {exc}")
 
 
 def _tick_state() -> str:
@@ -1712,6 +1769,9 @@ async def on_message(message):
     # what tells a one-to-one channel apart from a room.
     TRACKER.note(channel_id, message.author.id)
 
+    mentioned = bot.user.mentioned_in(message)
+    is_dm = isinstance(message.channel, discord.DMChannel)
+
     # Somebody said something. The proactive tick needs to know when the
     # room was last alive, and this is the exact moment - the tick's own
     # read of the channel history is the fallback for after a deploy.
@@ -1719,9 +1779,15 @@ async def on_message(message):
         from proactive import note_human, note_reply
 
         note_human(channel_id)
-        # Somebody answered, so the silence is over and the next unprompted
-        # message does not have to wait for the backoff to expire.
-        note_reply(channel_id)
+        # Somebody answered the bot, so the silence is over and the next
+        # unprompted message does not have to wait for the backoff.
+        #
+        # A message that was for somebody else does not count. The room's
+        # log had the bot talking every ten minutes into a conversation
+        # between two people, because every message in the room counted
+        # as an answer to the bot.
+        note_reply(channel_id, answered=(mentioned or is_dm
+                                          or _answers_the_bot(message)))
     except Exception:
         pass
 
@@ -1737,14 +1803,44 @@ async def on_message(message):
     if is_command:
         return
 
+    # What the room asked for.
+    #
+    # The log had "stop ur gibbering" and the bot kept talking for two
+    # more hours, and "just talk in english" answered in English for one
+    # message and then went back to Vietnamese. Both are things people
+    # said in the room, and neither was in the code.
+    stop = False
+    language = ""
+    try:
+        from proactive import (language_request, save_state, set_language,
+                               silence, stop_request)
+
+        stop = stop_request(message.content)
+        language = language_request(message.content)
+        if stop:
+            until = silence(channel_id)
+            print(f"the room told the bot to be quiet in {channel_id} until "
+                  f"{time.strftime('%H:%M', time.localtime(until))}")
+        if language:
+            set_language(channel_id, language)
+            print(f"the room asked for {language} in {channel_id}")
+        if stop or language:
+            await save_state(channel_id)
+    except Exception as exc:
+        print(f"could not record what the room asked for in {channel_id}: {exc}")
+
+    if stop:
+        # The complaint is the answer. The bot does not reply to it, and
+        # the message goes into the room's record so that the model can
+        # see what was said.
+        await _store_room_message(message, channel_id)
+        return
+
     try:
         chat_on = await db_is_chat_mode_enabled(channel_id)
     except Exception as exc:
         print(f"chat mode lookup failed: {exc}")
         chat_on = False
-
-    mentioned = bot.user.mentioned_in(message)
-    is_dm = isinstance(message.channel, discord.DMChannel)
 
     # A channel that has other people in it is a room, not a private chat.
     if not is_dm:
@@ -1883,6 +1979,16 @@ async def on_message(message):
                 # The model this room chose with !model, if anybody chose
                 # one.
                 room_model = await _room_model(channel_id)
+                # What somebody asked for in this room, if anything. The
+                # room asked for English and got one English answer, and
+                # then Vietnamese again - so the request is read from the
+                # room's own record, not from the last message.
+                try:
+                    from proactive import current_language
+
+                    room_language = current_language(channel_id)
+                except Exception:
+                    room_language = ""
                 result = await get_nvidia_response_full(
                     message.author.id,
                     content,
@@ -1899,6 +2005,7 @@ async def on_message(message):
                     bot_aliases=own_aliases,
                     news=await _read_news(),
                     preferred_model=room_model,
+                    language=room_language,
                 )
             # The model read the room and decided this message was not for
             # it. Nothing is posted. The message stays in the room's

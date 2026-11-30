@@ -367,6 +367,65 @@ it":
 real model, with a control: the same question without the line in the record
 gets "I haven't said anything", and with it the bot quotes itself.
 
+### The room's own rules
+
+Things the room says are rules, and the bot keeps them.
+
+**"Stop."** Somebody in the room told the bot to stop talking and the bot
+kept talking for another two hours. Now a message that says stop — `shut up`,
+`stop talking`, `ngậm lại`, `đừng nói nữa` — makes the bot quiet for
+`PROACTIVE_SILENCE_MINUTES` (an hour by default). It does not reply to the
+complaint: the complaint is the answer.
+
+**"Speak in English."** The room asked for English, got one English answer,
+and then went back to Vietnamese on the next line, because the language of a
+reply was read off the last few lines of chat rather than off what had been
+asked for. An explicit request now holds for `PROACTIVE_LANGUAGE_MINUTES`
+(four hours by default), for replies and for the unprompted lines alike.
+
+**Nobody answering.** A message in the room that was for somebody else is not
+an answer to the bot. Before, every message in the room counted as one, so
+the bot's line was never "ignored" and the wait never grew. Now an
+unanswered line doubles the wait — ten minutes, then twenty, then forty —
+and that counter is kept in the database, so a deploy does not reset it.
+
+**The bot's own record of the room.** The gap, the subjects it has already
+brought up, the count of lines nobody answered, the silence window and the
+language are stored in the `user_facts` table under
+`setting:proactive:<channel>`. They used to live in memory only, and memory
+does not survive a deploy — and the bot is deployed whenever it is changed.
+Every deploy used to wipe the bot's memory of having spoken, so it spoke
+again: the log showed forty unprompted messages in two hours, all of them
+caused by restarts rather than by anything the bot had decided.
+
+There is no cap on how often the bot may speak. The gap, the backoff and the
+room's own "stop" decide that.
+
+### The right kinship term
+
+Damian is `anh`/`a` and Jade is `em`/`e`, and the bot calls them the same
+words. Getting one wrong is the kind of mistake a person does not make about
+somebody they know, so it is checked rather than asked for:
+
+- a term that is not the one this person goes by, used to speak to them
+  (`anh ơi` in a reply to Jade);
+- two different terms in one line (`e có sướng đấy chứ a`);
+- a term nobody in the room goes by, like `chị`.
+
+A term in the third person (`anh ấy đang bận`) is somebody being talked
+about and is left alone. The check applies to the replies and to the
+unprompted lines, where the name in the line is the only clue about who is
+being spoken to.
+
+### Questions about the room
+
+Somebody asked what somebody in the room was mad about, and the bot searched
+the web for it. The answer was in the room. The turn note now says plainly
+that a question about this room — what somebody said, what they were talking
+about, who said what, what the bot said — is answered from the conversation
+above, and that there is nothing on the web about what happened in this
+room.
+
 ### The whole room, and the model deciding
 
 Both of these are in the bot and both are **off**:

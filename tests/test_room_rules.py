@@ -1,0 +1,365 @@
+"""What the room asked for, and what the bot does about it.
+
+The complaint this checks comes out of the room's own log.
+
+  * The bot said something nobody asked for, again and again, and every
+    restart started the flood over: the bot's memory of having spoken
+    lived in memory only, and memory does not survive a deploy. Forty
+    unprompted messages in two hours, all of them caused by restarts.
+
+  * Somebody said "stop ur gibbering" and the bot kept talking. Somebody
+    said "just talk in english" and the bot answered in English once and
+    then went back to Vietnamese. Both are things people said in the
+    room, and neither was in the code.
+
+  * The bot called Jade "anh" - she is "em" - and one of its lines mixed
+    the two: "e có sướng đấy chứ a".
+
+  * Somebody asked what somebody in the room was mad about, and the bot
+    searched the web for it. The answer was in the room.
+
+So five things are checked here:
+
+  * the bot's own record of a room survives a restart;
+  * a room can only get so many unprompted lines in an hour, and the
+    wait grows when nobody answers;
+  * "stop" makes the bot quiet, and an explicit language request holds;
+  * the kinship terms are checked - the wrong one, and two in one line;
+  * and a question about the room is answered from the room.
+
+Nothing here touches the network.
+
+    python tests/test_room_rules.py
+"""
+
+import asyncio
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from _env import ROOT  # noqa: E402
+
+sys.path.insert(0, ROOT)
+
+import proactive  # noqa: E402
+import storage  # noqa: E402
+
+FAILED = []
+PASSED = 0
+
+ROOM = "1569657875368902666"
+
+
+def check(label, got, want):
+    global PASSED
+    if got == want:
+        PASSED += 1
+        print(f"  ok   {label}")
+    else:
+        FAILED.append(label)
+        print(f"  FAIL {label}\n         got:  {got!r}\n         want: {want!r}")
+
+
+def check_true(label, cond):
+    check(label, bool(cond), True)
+
+
+def _fresh_room():
+    """A room with no history at all, in memory and in the database."""
+    proactive.STATE.pop(ROOM, None)
+    return proactive.state_for(ROOM)
+
+
+# ---------------------------------------------------------------------------
+# The state that survives a restart
+# ---------------------------------------------------------------------------
+
+async def test_the_state_survives_a_restart():
+    print()
+    print("=" * 70)
+    print("THE STATE THAT SURVIVES A RESTART")
+    print("=" * 70)
+
+    stored = {}
+
+    async def fake_get(channel_id):
+        return dict(stored.get(channel_id) or {})
+
+    async def fake_set(channel_id, fields):
+        stored[channel_id] = dict(fields)
+
+    old_get = storage.db_get_proactive_state
+    old_set = storage.db_set_proactive_state
+    storage.db_get_proactive_state = fake_get
+    storage.db_set_proactive_state = fake_set
+    try:
+        state = _fresh_room()
+        state.last_proactive = 1700000000.0
+        state.ignored = 2
+        state.subjects = ["the anime thing", "the weather"]
+        state.silenced_until = 1700003600.0
+        state.language = "English"
+        state.language_until = 1700010000.0
+        state.hour_stamps = [1700000000.0, 1700000100.0]
+        state.dirty = set(proactive._STATE_FIELDS)
+
+        await proactive.save_state(ROOM)
+        check_true("the state was written", ROOM in stored)
+
+        # The restart: the memory is gone, the database is not.
+        proactive.STATE.pop(ROOM, None)
+        state = await proactive.load_state(ROOM)
+        check("the last unprompted line survived", state.last_proactive,
+              1700000000.0)
+        check("the count of unanswered lines survived", state.ignored, 2)
+        check("the subjects survived", state.subjects,
+              ["the anime thing", "the weather"])
+        check("the silence survived", state.silenced_until, 1700003600.0)
+        check("the language survived", state.language, "English")
+        check("the burst count survived", len(state.hour_stamps), 2)
+
+        # And it is written back the same way it was read.
+        stored.clear()
+        state.dirty = set(proactive._STATE_FIELDS)
+        await proactive.save_state(ROOM)
+        check("the stored fields are plain values",
+              stored[ROOM]["ignored"], "2")
+        check("the subjects are stored as one string",
+              stored[ROOM]["subjects"], "the anime thing | the weather")
+
+        # Only what changed is written, so a room that is behaving itself
+        # does not make a request per field for every message.
+        stored.clear()
+        state.dirty = set()
+        await proactive.save_state(ROOM)
+        check("nothing changed, nothing is written", stored, {})
+    finally:
+        storage.db_get_proactive_state = old_get
+        storage.db_set_proactive_state = old_set
+
+
+async def test_there_is_no_cap_on_how_often_it_speaks():
+    print()
+    print("=" * 70)
+    print("NO CAP ON HOW OFTEN IT SPEAKS")
+    print("=" * 70)
+
+    state = _fresh_room()
+    state.last_human = 1.0
+    state.last_proactive = 1.0
+    now = 100000.0
+
+    # Four unprompted lines in the last hour is not a reason to stop.
+    # The bot is not a quota: the gap and the backoff decide, and the
+    # room can ask it to stop.
+    state.hour_stamps = [now - 600, now - 400, now - 200, now - 100]
+    state.ignored = 0
+    state.last_proactive = now - 11 * 60
+    ok, why = proactive.gate(ROOM, now=now)
+    check_true("four lines in an hour does not stop it", ok)
+
+    # The gap still does.
+    state.last_proactive = now - 5 * 60
+    ok, why = proactive.gate(ROOM, now=now)
+    check_true("but the gap still does", not ok)
+    check_true("and the reason says so", "minutes since the last one" in why)
+
+
+async def test_the_wait_grows_when_nobody_answers():
+    print()
+    print("=" * 70)
+    print("THE WAIT GROWS WHEN NOBODY ANSWERS")
+    print("=" * 70)
+
+    state = _fresh_room()
+    state.last_human = 1.0
+    now = 100000.0
+
+    # The bot says something nobody asked for.
+    proactive.note_proactive(ROOM, now)
+    check("it is waiting for an answer", state.awaiting_reply, now)
+
+    # Somebody says something that was for somebody else. That is not an
+    # answer, and the wait does not end.
+    proactive.note_reply(ROOM, answered=False)
+    check("a message that was not for the bot is not an answer",
+          state.awaiting_reply, now)
+    check("and it does not clear the count", state.ignored, 0)
+
+    # The window runs out: the line was ignored, and the next attempt
+    # waits twice as long.
+    later = now + (proactive.PROACTIVE_REPLY_WINDOW_MINUTES * 60) + 1
+    proactive.awaiting_reply(ROOM, later)
+    check("the unanswered line is counted", state.ignored, 1)
+    check("and the bot stops waiting", state.awaiting_reply, 0.0)
+
+    state.last_proactive = later
+    gap = proactive.PROACTIVE_MIN_GAP_MINUTES
+    ok, why = proactive.gate(ROOM, now=later + gap * 60 - 60)
+    check_true("the next attempt waits longer than the usual gap", not ok)
+    check_true("and the reason says how long", str(gap * 2) in why)
+
+    # A message that was for the bot does end the wait.
+    proactive.note_reply(ROOM, answered=True)
+    check("an answer clears the wait", state.awaiting_reply, 0.0)
+    check("and the count", state.ignored, 0)
+
+
+async def test_the_room_can_stop_the_bot():
+    print()
+    print("=" * 70)
+    print("THE ROOM CAN STOP THE BOT")
+    print("=" * 70)
+
+    check_true("'shut up' is a stop request",
+               proactive.stop_request("shut up"))
+    check_true("'stop talking' is a stop request",
+               proactive.stop_request("stop talking"))
+    check_true("'stop ur gibbering' is a stop request",
+               proactive.stop_request("stop ur gibbering"))
+    check_true("'ngậm lại' is a stop request",
+               proactive.stop_request("ngậm lại"))
+    check_true("'đừng nói nữa' is a stop request",
+               proactive.stop_request("đừng nói nữa"))
+    check_true("a mention does not hide it",
+               proactive.stop_request("<@123> stop talking"))
+
+    check_true("an ordinary remark is not",
+               not proactive.stop_request("mệt quá đi"))
+    check_true("a question is not", not proactive.stop_request("what now?"))
+    check_true("'stop the music' is not",
+               not proactive.stop_request("stop the music"))
+
+    state = _fresh_room()
+    state.last_human = 1.0
+    state.last_proactive = 1.0
+    now = 100000.0
+
+    until = proactive.silence(ROOM, now=now)
+    check("the silence lasts an hour by default",
+          int(until - now), proactive.PROACTIVE_SILENCE_MINUTES * 60)
+
+    ok, why = proactive.gate(ROOM, now=now + 60)
+    check_true("the bot does not speak while it is quiet", not ok)
+    check_true("and the reason says so", "quiet" in why)
+
+    ok, why = proactive.gate(ROOM, now=until + 60)
+    check_true("and it speaks again when the window is over", ok)
+
+
+async def test_the_room_can_ask_for_a_language():
+    print()
+    print("=" * 70)
+    print("THE ROOM CAN ASK FOR A LANGUAGE")
+    print("=" * 70)
+
+    check("'just talk in english' asks for English",
+          proactive.language_request("Just talk in english, ur so bad at "
+                                     "vietnamese lain"), "English")
+    check("'speak in English' asks for English",
+          proactive.language_request("speak in English please"), "English")
+    check("'nói tiếng anh đi' asks for English",
+          proactive.language_request("nói tiếng anh đi"), "English")
+    check("'nói tiếng việt' asks for Vietnamese",
+          proactive.language_request("nói tiếng việt đi"), "Vietnamese")
+    check("an ordinary message asks for nothing",
+          proactive.language_request("mệt quá đi"), "")
+
+    state = _fresh_room()
+    now = 100000.0
+    proactive.set_language(ROOM, "English", now=now)
+    check("the request is remembered", proactive.current_language(ROOM, now),
+          "English")
+    check("it holds for a while",
+          proactive.current_language(ROOM, now + 60 * 30), "English")
+    check("and then it lets go",
+          proactive.current_language(
+              ROOM, now + proactive.PROACTIVE_LANGUAGE_MINUTES * 60 + 1), "")
+
+    # The unprompted lines follow it too, not just the replies.
+    lines = [("Jade", "mệt quá đi"), ("Damian", "ngủ đi")]
+    check("the room's own language is Vietnamese",
+          proactive._language(lines), "Vietnamese")
+    check("but an explicit request wins",
+          proactive._language(lines, "English"), "English")
+
+
+async def test_the_kinship_terms_are_checked():
+    print()
+    print("=" * 70)
+    print("THE KINSHIP TERMS ARE CHECKED")
+    print("=" * 70)
+
+    from guard import kinship_mix, kinship_problem, kinship_wrong_person
+
+    # The lines from the room's log.
+    check("calling Jade 'anh' is wrong",
+          kinship_problem("jade m8 anh cười gì vậy", "em"), "'Anh'")
+    check("mixing 'e' and 'a' is wrong",
+          kinship_problem("e có sướng đấy chứ a", "em"),
+          "'Em' and 'Anh'")
+    check("and mixing them the other way round is wrong too",
+          kinship_mix("lông đen xinh nhất a e ơi"), "'Anh' and 'Em'")
+    check("calling Damian 'em' is wrong",
+          kinship_problem("em ơi, kể mình nghe", "anh"), "'Em'")
+    check("'chị' belongs to nobody",
+          kinship_problem("chị ấy cứ ngồi nghỉ đi", "em"), "'Chị'")
+
+    # And the lines that were right.
+    check("the right term is left alone",
+          kinship_problem("mình giúp em nhé", "em"), "")
+    check("a third-person mention is left alone",
+          kinship_problem("mình nghĩ anh ấy chỉ đang bận thôi", "em"), "")
+    check("the English article is left alone",
+          kinship_problem("mình đọc a study về cái này", "em"), "")
+
+    # A line that names somebody and calls them the wrong thing.
+    check("a line that names Jade and calls her 'anh' is wrong",
+          kinship_wrong_person("jade m8 anh cười gì vậy",
+                               [("jade_m8", "em")]),
+          "it calls jade_m8 the wrong thing - they are 'em'")
+    check("a line that names Jade and calls her 'em' is right",
+          kinship_wrong_person("jade_m8 em cười gì vậy",
+                               [("jade_m8", "em")]), "")
+
+
+async def test_the_room_is_read_before_the_web():
+    print()
+    print("=" * 70)
+    print("THE ROOM IS READ BEFORE THE WEB")
+    print("=" * 70)
+
+    from prompts import turn_note
+
+    note = turn_note()
+    check_true("the rule is in the note", "do not search for it" in note)
+    check_true("and it says where the answer is",
+               "answered from the conversation above" in note)
+
+    # And the language the room asked for is in the note too.
+    note = turn_note(language="English")
+    check_true("the language request is in the note",
+               "asked for English" in note)
+
+
+async def run_tests():
+    await test_the_state_survives_a_restart()
+    await test_there_is_no_cap_on_how_often_it_speaks()
+    await test_the_wait_grows_when_nobody_answers()
+    await test_the_room_can_stop_the_bot()
+    await test_the_room_can_ask_for_a_language()
+    await test_the_kinship_terms_are_checked()
+    await test_the_room_is_read_before_the_web()
+
+    print()
+    print("=" * 70)
+    print(f"{PASSED} passed, {len(FAILED)} failed")
+    print("=" * 70)
+    if FAILED:
+        for name in FAILED:
+            print(f"  FAILED: {name}")
+        sys.exit(1)
+
+
+asyncio.run(run_tests())

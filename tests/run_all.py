@@ -41,6 +41,7 @@ QUICK = [
     "test_mentions.py",
     "test_full_room.py",
     "test_proactive_record.py",
+    "test_room_rules.py",
 ]
 
 LIVE = [

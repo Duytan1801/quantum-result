@@ -232,6 +232,23 @@ PROACTIVE_MIN_GAP_MINUTES = int(os.getenv("PROACTIVE_MIN_GAP_MINUTES", "10"))
 # not a counter.
 PROACTIVE_MAX_PER_DAY = int(os.getenv("PROACTIVE_MAX_PER_DAY", "0"))
 
+# How long the bot stays quiet after somebody tells it to stop.
+#
+# "stop ur gibbering" was in the room, and the bot kept talking. A person
+# who says stop gets silence, not a reply arguing about it - and the
+# silence has to outlast the moment, because the flood continues after
+# the complaint.
+PROACTIVE_SILENCE_MINUTES = int(os.getenv("PROACTIVE_SILENCE_MINUTES", "60"))
+
+# How long an explicit "speak in English" request holds.
+#
+# The room asked for English and got English for one message and then
+# Vietnamese again, because the language was read off the last few lines
+# of chat rather than off what somebody had actually asked for. This is
+# how long an explicit request sticks before the room's own language wins
+# again. Four hours is long enough to cover an evening.
+PROACTIVE_LANGUAGE_MINUTES = int(os.getenv("PROACTIVE_LANGUAGE_MINUTES", "240"))
+
 # The room has to have been quiet for at least this long before the bot
 # considers joining in - otherwise it is talking over a live conversation.
 # A minute of silence is the number Neuro-sama uses, but a Discord room

@@ -373,6 +373,10 @@ def _register_note() -> str:
         "- Do not open with their name, and do not use their name in every "
         "reply. Calling somebody by name each time you speak to them is a "
         "tic, not warmth.\n"
+        "- Tag somebody only when it matters - when you are answering them "
+        "directly and the reply is for them and not for the room. Writing "
+        "their name is enough the rest of the time, and a tag that was not "
+        "needed is a noise they have to scroll past.\n"
         "- Do not open by repeating their words back to them. Repeating the "
         "message - especially turning it into a question - is a tic that "
         "makes it look like you did not understand it. React to it and "
@@ -468,7 +472,7 @@ def _quiet_note() -> str:
     )
 
 
-def turn_note(decision: bool = False) -> str:
+def turn_note(decision: bool = False, language: str = "") -> str:
     """The last thing before the message: whether to answer it, and how.
 
     The system prompt is long, and by the time it reaches the user message
@@ -494,6 +498,12 @@ def turn_note(decision: bool = False) -> str:
     followed by the register twice out of three as well. This order
     stayed quiet three times out of three, and answered the messages
     that were for it three times out of three.
+
+    `language` is what somebody asked for. The room asked for English,
+    got one English answer, and then went back to Vietnamese on the next
+    line - because the language of a reply was read off the last few
+    lines of chat rather than off what had been asked for. An explicit
+    request is a rule, and it goes here, next to the message.
     """
     note = ""
     if decision:
@@ -515,7 +525,20 @@ def turn_note(decision: bool = False) -> str:
         "messages you posted on your own, without anybody asking. If "
         "somebody asks what you said, or refers back to something you said, "
         "it is in there: find it and answer from it, in your own words.\n"
+        "A question about THIS room - what somebody said, what they were "
+        "talking about, who said what, what you said, what they are "
+        "upset about - is answered from the conversation above. There is "
+        "nothing on the web about what happened in this room, so do not "
+        "search for it. Read the room and answer from it.\n"
     )
+
+    if language:
+        note += (
+            f"Somebody in this room asked for {language}, and it still "
+            f"holds: write your reply in {language}, even if the last "
+            f"message was in another language, and do not slip words from "
+            f"another language into it.\n"
+        )
 
     if decision:
         note += ("If the last message was not for you, the reply is "

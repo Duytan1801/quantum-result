@@ -441,6 +441,77 @@ async def db_get_room_model(channel_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The bot's own state in a room
+# ---------------------------------------------------------------------------
+#
+# What the bot has been doing in a room - when it last spoke on its own,
+# how many of those lines nobody answered, which subjects it has already
+# used, whether somebody has told it to be quiet - used to live in memory
+# only. And memory does not survive a deploy.
+#
+# The bot is deployed whenever it is changed, and every deploy wiped the
+# state. The bot came back with no memory of having spoken, so it spoke
+# again: the log showed forty unprompted messages in two hours, all of
+# them repeats, all of them caused by restarts rather than by anything
+# the bot had decided.
+#
+# So the state is stored, the same way the schedules and the room's model
+# are: in the facts table, under a scope of its own, in the settings
+# namespace.
+#
+#     setting:proactive:<channel>   last_proactive, ignored, subjects, ...
+#
+# It is a setting, not a memory: it is never read into a prompt, so it
+# cannot become something the model knows about the people.
+
+PROACTIVE_STATE_PREFIX = "setting:proactive:"
+
+
+def _proactive_scope(channel_id: str) -> str:
+    return f"{PROACTIVE_STATE_PREFIX}{channel_id}"
+
+
+async def db_get_proactive_state(channel_id: str) -> dict:
+    """The bot's own record of what it has been doing in this room.
+
+    Returns a dict of the stored fields. A room that has never been
+    spoken in returns an empty dict, and a database that cannot be read
+    returns one too - the caller then behaves as if the bot had never
+    spoken, which is the safe direction: it will talk a little sooner
+    rather than pretend it has already said everything.
+    """
+    scope = _proactive_scope(channel_id)
+    try:
+        facts = await db_get_facts_by_scope([scope])
+    except Exception:
+        return {}
+    return {k: str(v) for k, v in (facts.get(scope) or {}).items()}
+
+
+async def db_set_proactive_state(channel_id: str, fields: dict):
+    """Store the bot's own state in this room.
+
+    All the fields go up in one request. They are written together
+    because they are written often - the bot's own state changes every
+    time somebody says something to it - and nine requests for one
+    state is nine chances to be slow.
+    """
+    scope = _proactive_scope(channel_id)
+    rows = [{"user_id": scope,
+             "fact_key": str(key),
+             "fact_value": "" if value is None else str(value)}
+            for key, value in (fields or {}).items()]
+    if not rows:
+        return
+
+    def _upsert():
+        supabase.table("user_facts").upsert(
+            rows, on_conflict="user_id,fact_key").execute()
+
+    await asyncio.to_thread(_upsert)
+
+
+# ---------------------------------------------------------------------------
 # Schedules
 # ---------------------------------------------------------------------------
 #

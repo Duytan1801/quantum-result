@@ -1548,7 +1548,7 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
                                    speaker=None, roster=None, shape: str = "",
                                    bot_name: str = "", bot_aliases=(),
                                    write_scopes=None, news=None,
-                                   preferred_model: str = ""):
+                                   preferred_model: str = "", language: str = ""):
     """Answer a message, persist the exchange, and return the answer plus metadata.
 
     `scopes` are the context keys to read from. A channel with more than one
@@ -1585,6 +1585,13 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
     `preferred_model` is the model somebody chose for this room with
     !model. It is put first in the chain, with the rest kept behind it as
     fallbacks.
+
+    `language` is what somebody asked for in this room. The room asked
+    for English, got one English answer, and then went back to
+    Vietnamese - because the language of a reply was read off the last
+    few lines of chat rather than off what had been asked for. An
+    explicit request is a rule, and it goes into the prompt next to the
+    message.
     """
     _check_delegation_tool()
     scopes = [str(s) for s in (scopes or [user_id]) if s]
@@ -1685,7 +1692,8 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
         from prompts import turn_note
 
         messages.insert(len(messages) - 1, {"role": "system",
-                                            "content": turn_note(MODEL_DECIDES)})
+                                            "content": turn_note(MODEL_DECIDES,
+                                                                 language)})
     except Exception as exc:
         print(f"could not add the turn note: {exc}")
 

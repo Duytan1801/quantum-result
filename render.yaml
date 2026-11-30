@@ -37,6 +37,15 @@ services:
         value: "10"
       - key: PROACTIVE_MAX_PER_DAY
         value: "0"
+      # How long the bot stays quiet after somebody tells it to stop.
+      # "Stop ur gibbering" was in the room and the bot kept talking.
+      - key: PROACTIVE_SILENCE_MINUTES
+        value: "60"
+      # How long an explicit "speak in English" request holds. The room
+      # asked for English, got one English answer, and then went back to
+      # Vietnamese on the next line.
+      - key: PROACTIVE_LANGUAGE_MINUTES
+        value: "240"
       # 0 means no cap: nothing is switched off for the room being quiet
       # for a day.
       - key: PROACTIVE_MAX_IDLE_MINUTES

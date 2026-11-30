@@ -461,8 +461,102 @@ def _is_document(text: str) -> bool:
 # alone.
 _KINSHIP_FOLLOWERS = (
     "sẽ", "đã", "đang", "có thể", "giúp", "nói", "thấy", "nghe", "biết",
-    "lo", "làm", "đợi", "muốn", "không", "đây", "ấy", "ơi", "nhé",
+    "lo", "làm", "đợi", "muốn", "không", "đây", "ơi", "nhé",
 )
+
+# A kinship term followed by one of these is somebody being talked about
+# in the third person - "anh ấy đang bận" - and not somebody being
+# spoken to. The bot is allowed to mention Damian in Jade's reply; it
+# is not allowed to call Jade "anh".
+_KINSHIP_THIRD_PERSON = ("ấy", "đó", "kia", "này")
+
+# The short spellings, and the term they are a short form of.
+_KINSHIP_CANONICAL = {"a": "anh", "e": "em"}
+
+
+def _room_terms() -> tuple[set, dict]:
+    """The terms this room actually uses, and what the short ones mean.
+
+    Read from the configuration, so a person added to the room gets a
+    term without anybody editing the guard. A term nobody goes by - the
+    room has no "chị" - is not in here, and is therefore always wrong.
+    """
+    try:
+        from config import KINSHIP_TERMS
+    except Exception:
+        return set(), dict(_KINSHIP_CANONICAL)
+    valid: set = set()
+    for term, spellings in (KINSHIP_TERMS or {}).values():
+        valid.add(term)
+        for spelling in spellings or ():
+            valid.add(spelling)
+    return valid, dict(_KINSHIP_CANONICAL)
+
+
+def _kinship_hits(text: str, valid: set | None = None) -> list[tuple[str, bool]]:
+    """The kinship words in a line: the word, and whether it is an address.
+
+    A long term ("anh", "em", "chị") is an address unless it is followed
+    by "ấy", "đó", "kia" or "này" - those are somebody being talked
+    about in the third person. The exception is a term nobody in the
+    room goes by: "chị ấy" is still wrong, because there is no "chị"
+    here to be talking about.
+
+    A short term ("a", "e") only counts in a Vietnamese line, where those
+    letters are the room's way of writing the terms, and not when the
+    word after it is English - "a study" is the article, not an address.
+    """
+    low = (text or "").lower()
+    hits: list[tuple[str, bool]] = []
+
+    for match in re.finditer(r"(?<![\w])(anh|em|chị)(?![\w])", low):
+        word = match.group(1)
+        after = low[match.end():]
+        third = bool(re.match(
+            r"\s+(?:%s)\b" % "|".join(_KINSHIP_THIRD_PERSON), after))
+        if third and valid is not None and word not in valid:
+            third = False
+        hits.append((word, not third))
+
+    if _has_vietnamese(text):
+        for match in re.finditer(r"(?<![\w])(a|e)(?![\w])", low):
+            word = match.group(1)
+            after = low[match.end():]
+            following = re.match(r"\s+([A-Za-z']+)", after)
+            if (word == "a" and following
+                    and following.group(1) not in ("a", "e")):
+                # "a study" - the English article, not a kinship term.
+                continue
+            hits.append((word, True))
+
+    return hits
+
+
+def _canonical(word: str) -> str:
+    return _KINSHIP_CANONICAL.get(word, word)
+
+
+def kinship_mix(text: str) -> str:
+    """Two different kinship terms in one line.
+
+    "e có sướng đấy chứ a" calls the same person two different things in
+    the same breath. There is no reading of that which is right, and the
+    room's log had several of them - so a line like this is not a line
+    anybody can say.
+    """
+    if not text:
+        return ""
+    valid, _canonical_map = _room_terms()
+    terms = []
+    for word, is_address in _kinship_hits(text, valid):
+        if not is_address:
+            continue
+        canonical = _canonical(word)
+        if canonical not in terms:
+            terms.append(canonical)
+    if len(terms) < 2:
+        return ""
+    return " and ".join(f"'{term.capitalize()}'" for term in terms)
 
 
 def kinship_problem(text: str, expected: str = "") -> str:
@@ -473,27 +567,73 @@ def kinship_problem(text: str, expected: str = "") -> str:
     person does not make about somebody they know, so it is worth a second
     try at the answer.
 
-    Only the clear cases are flagged: a term at the very start of the
-    reply, which is an address, and a term in front of a verb, which is
-    the bot talking about itself. A term in the middle of a sentence
-    about somebody else is left alone.
-    """
-    if not text or not expected:
-        return ""
-    try:
-        from config import KINSHIP_WORDS
-    except Exception:
-        KINSHIP_WORDS = ("anh", "em", "chị")
+    Three things are wrong:
 
-    low = text.lower()
-    for term in KINSHIP_WORDS:
-        if term == expected:
+      - a term that is not the one this person goes by, used to speak to
+        them ("anh ơi", in a reply to Jade);
+      - two different terms in one line ("e có sướng đấy chứ a");
+      - a term nobody in the room goes by, like "chị".
+
+    A term in the third person ("anh ấy đang bận") is somebody being
+    talked about, and is left alone.
+    """
+    if not text:
+        return ""
+
+    mixed = kinship_mix(text)
+    if mixed:
+        return mixed
+
+    if not expected:
+        return ""
+
+    valid, _canonical_map = _room_terms()
+    expected_canonical = _canonical(expected)
+    for word, is_address in _kinship_hits(text, valid):
+        if not is_address:
             continue
-        word = rf"(?<![\w]){re.escape(term)}(?![\w])"
-        if re.search(rf"^\s*{word}", low):
-            return f"'{term.capitalize()}'"
-        if re.search(rf"{word}\s+(?:{'|'.join(_KINSHIP_FOLLOWERS)})\b", low):
-            return f"'{term.capitalize()}'"
+        canonical = _canonical(word)
+        if canonical == expected_canonical:
+            continue
+        return f"'{canonical.capitalize()}'"
+    return ""
+
+
+def kinship_wrong_person(text: str, people_terms) -> str:
+    """A line that calls somebody by a term that is not theirs.
+
+    `people_terms` is a list of (name, term) pairs: the people in the
+    room and the term each of them goes by. A line that names somebody
+    and then calls them by another term is wrong - "jade m8 anh cười gì
+    vậy" names Jade and calls her "anh", and Jade is "em".
+
+    This is for the lines the bot says on its own, where there is no
+    addressee to check against: the name in the line is the only clue
+    about who is being spoken to.
+    """
+    if not text:
+        return ""
+    valid, _canonical_map = _room_terms()
+    low = text.lower().replace("_", " ")
+    used = []
+    for word, is_address in _kinship_hits(text, valid):
+        if is_address:
+            canonical = _canonical(word)
+            if canonical not in used:
+                used.append(canonical)
+    if not used:
+        return ""
+    for name, term in people_terms or []:
+        if not name:
+            continue
+        # The name in the room is "jade_m8" and what somebody writes is
+        # "jade m8", so the underscores are spaces on both sides.
+        if name.lower().replace("_", " ") not in low:
+            continue
+        canonical = _canonical(term)
+        if canonical in used:
+            continue
+        return f"it calls {name} the wrong thing - they are '{term}'"
     return ""
 
 
@@ -504,9 +644,16 @@ def register_problem(text: str, expected_term: str = "") -> str:
     the repair pass to use, or an empty string when the reply is fine.
     An empty string is the common case, and the check is deliberately
     narrow: it only fires on Vietnamese replies that are not letters.
+
+    The kinship terms are the exception: they are checked in every
+    language, because "anh" and "em" are not English words, and a reply
+    that uses one in English is using the wrong one.
     """
     if not text:
         return ""
+    kinship = kinship_problem(text, expected_term)
+    if kinship:
+        return kinship
     if not _has_vietnamese(text):
         return ""
     if _is_document(text):
@@ -523,7 +670,7 @@ def register_problem(text: str, expected_term: str = "") -> str:
             break
     if found:
         return " and ".join(found)
-    return kinship_problem(text, expected_term)
+    return ""
 
 
 def sanitize_reply(text: str) -> str:

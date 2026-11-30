@@ -73,6 +73,7 @@ from config import (
     BOLT_MODEL,
     NVIDIA_MODEL,
     PROACTIVE_ENABLED,
+    PROACTIVE_LANGUAGE_MINUTES,
     PROACTIVE_MAX_IDLE_MINUTES,
     PROACTIVE_MAX_LINE_CHARS,
     PROACTIVE_MAX_PER_DAY,
@@ -80,6 +81,7 @@ from config import (
     PROACTIVE_MIN_IDLE_SECONDS,
     PROACTIVE_QUIET_HOURS,
     PROACTIVE_REPLY_WINDOW_MINUTES,
+    PROACTIVE_SILENCE_MINUTES,
     is_detached,
     nvidia_client,
 )
@@ -176,7 +178,9 @@ class ChannelState:
     """What the bot knows about its own behaviour in one channel."""
 
     __slots__ = ("last_human", "last_bot", "last_proactive",
-                 "day", "today", "awaiting_reply", "ignored", "subjects")
+                 "day", "today", "awaiting_reply", "ignored", "subjects",
+                 "hour_stamps", "silenced_until", "language",
+                 "language_until", "dirty", "loaded")
 
     def __init__(self):
         self.last_human = 0.0
@@ -191,6 +195,19 @@ class ChannelState:
         # sentences change and the subject does not, and it is the subject
         # she keeps coming back to.
         self.subjects: list[str] = []
+        # When the unprompted lines of the last hour were said. The cap
+        # is on the burst, not on the day.
+        self.hour_stamps: list[float] = []
+        # Until when the room told the bot to be quiet.
+        self.silenced_until = 0.0
+        # The language somebody asked for, and until when it holds.
+        self.language = ""
+        self.language_until = 0.0
+        # Whether the state has changed since it was last stored, and
+        # which parts of it.
+        self.dirty: set[str] = set()
+        # Whether the stored state has been read into this one yet.
+        self.loaded = False
 
 
 STATE: dict[str, ChannelState] = {}
@@ -203,6 +220,134 @@ def state_for(channel_id: str) -> ChannelState:
         state = ChannelState()
         STATE[key] = state
     return state
+
+
+# ---------------------------------------------------------------------------
+# The state, stored
+# ---------------------------------------------------------------------------
+#
+# The bot's own behaviour in a room used to live in memory only, and
+# memory does not survive a deploy. And the bot is deployed whenever it
+# is changed - so every deploy wiped the bot's memory of having spoken,
+# and it spoke again, and again, every ten minutes, for as long as the
+# room stayed quiet. The log showed forty unprompted messages in two
+# hours, all of them caused by restarts rather than by anything the bot
+# had decided.
+#
+# So the state is stored, the way the schedules and the room's model are:
+# in the facts table, under a scope of its own, in the settings namespace.
+# It is a setting, not a memory - it is never read into a prompt, so it
+# cannot become something the model knows about the people.
+
+_STATE_FIELDS = ("last_proactive", "ignored", "subjects", "hour_stamps",
+                 "silenced_until", "language", "language_until", "day",
+                 "today", "awaiting_reply")
+
+
+def _state_fields(state: ChannelState) -> dict:
+    """The state as the plain values the database can hold."""
+    return {
+        "last_proactive": str(state.last_proactive or 0.0),
+        "ignored": str(state.ignored),
+        "subjects": " | ".join(state.subjects),
+        "hour_stamps": " ".join(str(int(t)) for t in state.hour_stamps),
+        "silenced_until": str(state.silenced_until or 0.0),
+        "language": state.language or "",
+        "language_until": str(state.language_until or 0.0),
+        "day": state.day or "",
+        "today": str(state.today),
+        "awaiting_reply": str(state.awaiting_reply or 0.0),
+    }
+
+
+def _changed(state: ChannelState, *fields: str) -> None:
+    """Remember that these fields have changed, so they get written."""
+    state.dirty.update(fields)
+
+
+def _apply_state(state: ChannelState, fields: dict) -> None:
+    """Put a stored state back into memory."""
+    if not fields:
+        return
+
+    def _number(key, default=0.0):
+        try:
+            return float(fields.get(key) or default)
+        except (TypeError, ValueError):
+            return default
+
+    state.last_proactive = _number("last_proactive")
+    state.ignored = int(_number("ignored"))
+    state.silenced_until = _number("silenced_until")
+    state.language_until = _number("language_until")
+    state.language = (fields.get("language") or "").strip()
+    state.day = (fields.get("day") or "").strip()
+    state.today = int(_number("today"))
+
+    subjects = [s.strip() for s in (fields.get("subjects") or "").split("|")]
+    state.subjects = [s for s in subjects if s][-3:]
+
+    stamps = []
+    for part in (fields.get("hour_stamps") or "").split():
+        try:
+            stamps.append(float(part))
+        except ValueError:
+            continue
+    state.hour_stamps = stamps[-20:]
+
+
+async def load_state(channel_id: str, force: bool = False) -> ChannelState:
+    """The bot's own record of this room, from the database.
+
+    A room that has never been spoken in returns an empty state, and a
+    database that cannot be read returns one too - the bot then behaves
+    as if it had never spoken, which is the safe direction: it will talk
+    a little sooner rather than pretend it has already said everything.
+
+    The stored state is read once per room per process. Reading it again
+    on every tick would throw away whatever happened in this run and
+    could not be written back, because the write happens after the tick.
+    """
+    state = state_for(channel_id)
+    if state.loaded and not force:
+        return state
+    try:
+        from storage import db_get_proactive_state
+
+        fields = await db_get_proactive_state(channel_id)
+    except Exception as exc:
+        print(f"proactive: could not read the state of {channel_id}: {exc}")
+        state.loaded = True
+        return state
+    _apply_state(state, fields)
+    state.loaded = True
+    state.dirty.clear()
+    return state
+
+
+async def save_state(channel_id: str) -> None:
+    """Put the bot's own record of this room back into the database.
+
+    Only the fields that changed are written. The state changes every
+    time somebody says something to the bot, and writing the whole thing
+    every time would be a request per field for a room that is behaving
+    itself perfectly well.
+    """
+    state = state_for(channel_id)
+    if not state.dirty:
+        return
+    fields = _state_fields(state)
+    changed = {name: fields[name] for name in state.dirty
+               if name in fields}
+    state.dirty.clear()
+    try:
+        from storage import db_set_proactive_state
+
+        await db_set_proactive_state(channel_id, changed)
+    except Exception as exc:
+        # The state stays dirty, so the next save tries again.
+        state.dirty.update(changed)
+        print(f"proactive: could not store the state of {channel_id}: {exc}")
 
 
 def note_human(channel_id: str, when: float | None = None) -> None:
@@ -232,6 +377,7 @@ def note_subject(channel_id: str, subject: str) -> None:
                       if s.lower() != subject.lower()]
     state.subjects.append(subject)
     del state.subjects[:-3]
+    _changed(state, "subjects")
 
 
 def note_proactive(channel_id: str, when: float | None = None) -> None:
@@ -246,13 +392,29 @@ def note_proactive(channel_id: str, when: float | None = None) -> None:
         state.day = day
         state.today = 0
     state.today += 1
+    state.hour_stamps = [t for t in state.hour_stamps if now - t < 3600]
+    state.hour_stamps.append(now)
+    _changed(state, "last_proactive", "day", "today", "hour_stamps",
+             "awaiting_reply")
 
 
-def note_reply(channel_id: str, when: float | None = None) -> None:
-    """Somebody answered something the bot said without being asked."""
+def note_reply(channel_id: str, when: float | None = None,
+               answered: bool = True) -> None:
+    """Somebody answered something the bot said without being asked.
+
+    `answered` says whether the message was actually for the bot. A
+    message in the room that was for somebody else does not count: the
+    bot's line is still unanswered, and the next one has to wait longer.
+    That distinction is the whole point - the log had a bot talking every
+    ten minutes into a room where nobody was talking to it, because every
+    message in the room counted as an answer.
+    """
+    if not answered:
+        return
     state = state_for(channel_id)
     state.awaiting_reply = 0.0
     state.ignored = 0
+    _changed(state, "ignored", "awaiting_reply")
 
 
 def note_ignored(channel_id: str) -> None:
@@ -260,6 +422,7 @@ def note_ignored(channel_id: str) -> None:
     state = state_for(channel_id)
     state.awaiting_reply = 0.0
     state.ignored += 1
+    _changed(state, "ignored", "awaiting_reply")
 
 
 def awaiting_reply(channel_id: str, now: float | None = None) -> float | None:
@@ -271,10 +434,138 @@ def awaiting_reply(channel_id: str, now: float | None = None) -> float | None:
     if now - state.awaiting_reply > PROACTIVE_REPLY_WINDOW_MINUTES * 60:
         # Nobody answered within the window. The bot has stopped waiting,
         # and the room gets a longer silence before the next attempt.
-        state.awaiting_reply = 0.0
-        state.ignored += 1
+        note_ignored(channel_id)
         return None
     return now - state.awaiting_reply
+
+
+# ---------------------------------------------------------------------------
+# What the room asked for
+# ---------------------------------------------------------------------------
+
+# Somebody telling the bot to stop. The room's log had "stop ur
+# gibbering" and the bot kept talking for another two hours, because
+# nothing in the code looked at what anybody had said.
+_STOP_WORDS = (
+    "shut up", "shutup", "stop talking", "stop speaking", "stop chatting",
+    "stop spamming", "stop spamming", "stop bot", "stop being",
+    "be quiet", "quiet down", "silence", "ngậm lại", "ngậm miệng",
+    "im lặng", "im đi", "đừng nói", "đừng nói nữa", "thôi đừng nói",
+    "dừng lại", "ngừng lại", "nói nhiều quá", "spam quá", "làm ồn",
+    "im đi mày", "thôi im đi",
+)
+
+# "stop" on its own, and the words that go with it.
+_STOP_HEADS = ("stop", "shut", "quiet")
+
+# A "stop" that is about something else entirely.
+_STOP_EXCEPT = ("the music", "the video", "the game", "the car", "the show",
+                "the video", "the timer", "the video call")
+
+
+def _normalise(text: str) -> str:
+    """The message as a plain lowercase sentence."""
+    import re as _re
+
+    cleaned = _re.sub(r"<@!?\d+>", " ", text or "")
+    cleaned = _re.sub(r"[^\w\sàáảãạăằắặâầấậẩẫẫéèẻẽẹêềếệễìíỉĩịòóỏõọôồộổỗơờớợỡùúủũụưừừửữựỳýỷỹđÀÁẢÃẠĂẰẮẶÂẦẤẬẨẪẪÉÈẺẼẸÊỀẾỆỄÌÍỈĨỊÒÓỎÕỌÔỒỘỔỖƠỜỚỢỠÙÚỦŨỤƯỪỬỮỰỲÝỶỸĐ]+",
+                      " ", cleaned)
+    return " ".join(cleaned.lower().split())
+
+
+def stop_request(text: str) -> bool:
+    """Did somebody tell the bot to stop talking?
+
+    Short and direct, because "stop" in the middle of a sentence about
+    something else - "stop the music" - is not a request to the bot.
+    """
+    clean = _normalise(text)
+    if not clean or len(clean) > 60:
+        return False
+    if any(phrase in clean for phrase in _STOP_EXCEPT):
+        return False
+    if clean in _STOP_WORDS:
+        return True
+    for word in _STOP_HEADS:
+        if clean.startswith(word + " ") and len(clean) <= 40:
+            return True
+    return False
+
+
+# Somebody asking for a language.
+_LANGUAGE_REQUESTS = (
+    ("English", ("speak in english", "talk in english", "reply in english",
+                 "answer in english", "respond in english", "speak english",
+                 "talk english", "use english", "in english please",
+                 "nói tiếng anh", "nói bằng tiếng anh", "trả lời bằng tiếng anh",
+                 "tiếng anh đi", "nói tiếng anh đi")),
+    ("Vietnamese", ("speak in vietnamese", "talk in vietnamese",
+                    "reply in vietnamese", "speak vietnamese",
+                    "nói tiếng việt", "nói bằng tiếng việt",
+                    "trả lời bằng tiếng việt", "tiếng việt đi")),
+)
+
+
+def language_request(text: str) -> str:
+    """The language somebody asked for, or "" if they did not ask."""
+    clean = _normalise(text)
+    if not clean:
+        return ""
+    for language, phrases in _LANGUAGE_REQUESTS:
+        for phrase in phrases:
+            if phrase in clean:
+                return language
+    return ""
+
+
+def set_language(channel_id: str, language: str,
+                 now: float | None = None) -> None:
+    """Somebody asked for a language; it holds for a while."""
+    language = (language or "").strip()
+    if not language:
+        return
+    now = now if now is not None else time.time()
+    state = state_for(channel_id)
+    state.language = language
+    state.language_until = now + PROACTIVE_LANGUAGE_MINUTES * 60
+    _changed(state, "language", "language_until")
+
+
+def current_language(channel_id: str, now: float | None = None) -> str:
+    """The language the room asked for, if it still holds."""
+    state = state_for(channel_id)
+    if not state.language:
+        return ""
+    now = now if now is not None else time.time()
+    if state.language_until and now > state.language_until:
+        return ""
+    return state.language
+
+
+def silence(channel_id: str, minutes: int = PROACTIVE_SILENCE_MINUTES,
+            now: float | None = None) -> float:
+    """Somebody told the bot to stop. It stops for a while.
+
+    The window is longer than the gap between unprompted lines, because
+    the flood does not stop the moment the complaint is made - the bot
+    has to be quiet long enough for the complaint to be the last thing
+    anybody remembers about it.
+    """
+    now = now if now is not None else time.time()
+    state = state_for(channel_id)
+    state.silenced_until = max(state.silenced_until,
+                                now + max(0, minutes) * 60)
+    _changed(state, "silenced_until")
+    return state.silenced_until
+
+
+def is_silenced(channel_id: str, now: float | None = None) -> bool:
+    """Has the room told the bot to be quiet, and is it still quiet?"""
+    state = state_for(channel_id)
+    if not state.silenced_until:
+        return False
+    now = now if now is not None else time.time()
+    return now < state.silenced_until
 
 
 def gate(channel_id: str, *, now: float | None = None, chat_on: bool = True,
@@ -295,6 +586,13 @@ def gate(channel_id: str, *, now: float | None = None, chat_on: bool = True,
         return False, "a detached room is not for talking"
     if in_quiet_hours(time.localtime(now)):
         return False, "it is the small hours"
+
+    # Somebody told the bot to stop. It stops - not for one message, but
+    # for the length of the window, because the complaint is about the
+    # flood and not about the message it happened to arrive with.
+    if is_silenced(channel_id, now):
+        left = int((state.silenced_until - now) / 60)
+        return False, f"the room told the bot to be quiet ({left} minutes left)"
 
     day = time.strftime("%Y-%m-%d", time.localtime(now))
     if state.day != day:
@@ -337,12 +635,20 @@ _VIETNAMESE = re.compile(
 )
 
 
-def _language(lines) -> str:
+def _language(lines, override: str = "") -> str:
     """The language the room is in, from what was said in it.
 
     Only the people count. The bot's own replies are in its voice and
     would otherwise decide the language by themselves.
+
+    `override` is what somebody asked for. The room asked for English
+    and got English for one message and then Vietnamese again, because
+    the language was read off the last few lines of chat rather than off
+    what somebody had actually asked for. An explicit request wins over
+    what the room is doing at the moment.
     """
+    if override:
+        return override
     people = [said for who, said in lines if who != "the bot"]
     text = " ".join(people[-6:]) if people else " ".join(said for _, said in lines)
     return "Vietnamese" if _VIETNAMESE.search(text) else "English"
@@ -763,12 +1069,13 @@ _NOT_ALLOWED = (
 )
 
 
-def check_line(text: str) -> tuple[bool, str]:
+def check_line(text: str, roster=None) -> tuple[bool, str]:
     """Is this a line the bot may say unprompted?
 
     Returns (yes, why-not).
     """
-    from guard import register_problem, sanitize_reply
+    from guard import (kinship_mix, kinship_wrong_person, register_problem,
+                       sanitize_reply)
     from prompts import proactive_examples
 
     text = (text or "").strip()
@@ -786,6 +1093,20 @@ def check_line(text: str) -> tuple[bool, str]:
     for phrase, why in _NOT_ALLOWED:
         if phrase in low:
             return False, why
+
+    # One line, one way of calling somebody. "e có sướng đấy chứ a" calls
+    # the same person two different things in the same breath, and the
+    # room's log had several of them.
+    mixed = kinship_mix(text)
+    if mixed:
+        return False, f"it mixes two kinship terms ({mixed})"
+
+    # And the person named in the line has to be called by their own
+    # term: Jade is "em", Damian is "anh". A line that names somebody
+    # and then calls them by the other one is wrong.
+    wrong = kinship_wrong_person(text, _roster_terms(roster))
+    if wrong:
+        return False, wrong
 
     # The examples in the prompt are there for the tone. A model asked to
     # continue a transcript will sometimes continue it with one of them
@@ -814,6 +1135,32 @@ def check_line(text: str) -> tuple[bool, str]:
     if not cleaned.strip():
         return False, "it is nothing but scaffolding"
     return True, "ok"
+
+
+def _roster_terms(roster) -> list[tuple[str, str]]:
+    """The people in the room, and the term each of them goes by.
+
+    The names are the room's own, read from the roster, so this is a
+    list of (name, term) pairs and the guard can check a line that names
+    somebody against the term that belongs to them.
+    """
+    try:
+        from config import kinship_for
+        from people import plain_name
+    except Exception:
+        return []
+
+    out: list[tuple[str, str]] = []
+    for entry in roster or []:
+        if not isinstance(entry, dict):
+            continue
+        term = kinship_for(entry.get("id"))
+        if not term:
+            continue
+        name = plain_name(entry.get("plain") or entry.get("name") or "")
+        if name:
+            out.append((name.lower(), term[0]))
+    return out
 
 
 def clean_line(text: str) -> str:
@@ -913,6 +1260,10 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
              for who, said in lines if who != "the bot"]
     voice_lines = voice_examples(human, limit=3)
     said_before = [said for who, said in lines if who == "the bot"]
+    # What somebody asked for wins over what the room happens to be
+    # saying now. The room asked for English, and the bot answered in
+    # English and then went back to Vietnamese on the next line.
+    language = current_language(channel_id, now) or _language(lines)
     text = await write_line(
         kind=kind,
         target=target,
@@ -922,7 +1273,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         voice_lines=voice_lines,
         news=news,
         found=found,
-        language=_language(lines),
+        language=language,
         said_before=said_before,
         lines=lines,
         model=model,
@@ -931,7 +1282,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         print(f"proactive: no line came back in {channel_id}")
         return ""
 
-    ok, why = check_line(text)
+    ok, why = check_line(text, roster)
     if not ok:
         print(f"proactive: dropping the line in {channel_id} - {why}")
         return ""
@@ -963,5 +1314,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # Remember the subject, not just the sentence. The sentences change
     # and the subject does not - it is what she keeps coming back to.
     note_subject(channel_id, target)
+    # And keep the whole state, so a deploy does not wipe the memory of
+    # having spoken and start the flood over.
+    await save_state(channel_id)
     print(f"proactive: said something in {channel_id}: {line}")
     return line
