@@ -317,6 +317,13 @@ async def main():
     async def proactive_on(cid, default=True):
         return True
 
+    # The bot's own record of the room is stored, and the tick reads it
+    # before it does anything. The room in this test has never been
+    # spoken in, so the stored state is empty - the real one is not,
+    # and a test must not depend on what the live bot did this morning.
+    async def fake_proactive_state(cid):
+        return {}
+
     import main as main_module
 
     old = (main_module.bot, main_module._channel_is_shared,
@@ -324,7 +331,8 @@ async def main():
            main_module._recent_messages, main_module._channel_roster,
            main_module.bot_canonical_name, main_module.bot_name_variants,
            main_module.db_is_proactive_enabled,
-           storage.db_list_chat_channels, proactive.speak_once)
+           storage.db_list_chat_channels, proactive.speak_once,
+           storage.db_get_proactive_state)
     main_module.bot = FakeBot()
     main_module._channel_is_shared = fake_is_shared
     main_module._last_human_at = fake_last_human
@@ -338,6 +346,7 @@ async def main():
     # is about.
     main_module.db_is_proactive_enabled = proactive_on
     storage.db_list_chat_channels = fake_chat_channels
+    storage.db_get_proactive_state = fake_proactive_state
     proactive.speak_once = fake_speak_once
     main_module.SHARED_CHANNELS.clear()
     try:
@@ -348,7 +357,8 @@ async def main():
          main_module._recent_messages, main_module._channel_roster,
          main_module.bot_canonical_name, main_module.bot_name_variants,
          main_module.db_is_proactive_enabled,
-         storage.db_list_chat_channels, proactive.speak_once) = old
+         storage.db_list_chat_channels, proactive.speak_once,
+         storage.db_get_proactive_state) = old
 
     check_true("the tick speaks in a room it has not seen since the deploy",
                spoke.get("line") == "1569657875368902666")

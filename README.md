@@ -401,6 +401,29 @@ caused by restarts rather than by anything the bot had decided.
 There is no cap on how often the bot may speak. The gap, the backoff and the
 room's own "stop" decide that.
 
+**The room's language.** Half the room writes Vietnamese without accents —
+`U con cua a day`, `oke luon em nhe`, `Uk nhat vl ba noi oi`. The test that
+decided the language looked for the accents, so half the room read as English
+and the bot's language flipped with the accents: a Vietnamese room got an
+English answer and then a Vietnamese one. The language is now read off the
+words, with the accents only a strong hint.
+
+**The same remark in a new sentence.** The bot said eleven lines in a row
+about AI content being mediocre, and every one of them was a different
+sentence about the same remark — `mấy bài về AI 2024 đọc xong thấy hù hù quá
+đấy`, `mấy bài về AI âm nhạc cũng vậy`, `cái nhạc AI nghe như thiếu cái linh
+hồn`. A word-for-word check does not see that: the sentences share almost no
+words. So the words that *name* the subject are counted, the furniture of the
+sentence is left out, and a line whose subject is already in one of the bot's
+own last lines is dropped rather than posted.
+
+The subject the bot remembers is the one the line was actually about, not the
+one the decision used to describe itself. The decision called its line "recent
+tech developments" while the line was about AI music — and the words of the
+line are what the next decision has to avoid. The moment prompt now asks for
+one specific thing and says plainly that "recent tech developments", "AI
+stuff" and "the news" are not subjects.
+
 ### The right kinship term
 
 Damian is `anh`/`a` and Jade is `em`/`e`, and the bot calls them the same

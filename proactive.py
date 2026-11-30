@@ -634,6 +634,73 @@ _VIETNAMESE = re.compile(
     r"[ạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]"
 )
 
+# The room writes Vietnamese without accents as often as with them:
+# "U con cua a day", "oke luon em nhe", "Uk nhat vl ba noi oi". The test
+# used to look for the accents, so half the room read as English, and
+# the language of the bot's own line flipped with the accents - which
+# is how a Vietnamese room got an English answer and then a Vietnamese
+# one.
+#
+# So the language is read off the words, and the accents are only a
+# strong hint that the line is Vietnamese at all.
+_VI_WORDS = {
+    "khong", "khum", "roi", "gi", "voi", "anh", "em", "ma", "vai", "that",
+    "dc", "ko", "nhieu", "buon", "thich", "giong", "thay", "xam", "minh",
+    "toi", "nguoi", "khac", "nay", "vao", "den", "tinh", "hoc", "dau",
+    "cua", "mot", "noi", "nhu", "neu", "thi", "de", "se", "bi", "duoc",
+    "con", "va", "biết", "sao", "nao", "oi", "nha", "nhe", "ngay", "dem",
+    "sang", "lo", "ke", "ve", "ra", "co", "xin", "chao", "ban", "me", "ba",
+    "ay", "day", "het", "cung", "dan", "j", "r", "wa", "m8", "nguoi",
+    "gi", "oi", "ui", "ah", "ua", "ay", "wa", "j", "r", "e", "a",
+}
+
+_EN_WORDS = {
+    "the", "is", "are", "was", "were", "be", "been", "being", "you", "your",
+    "yours", "i", "im", "ive", "it", "its", "he", "she", "they", "we", "them",
+    "so", "lol", "ok", "okay", "what", "ur", "and", "of", "in", "on", "for",
+    "not", "but", "with", "have", "has", "do", "did", "can", "will", "would",
+    "just", "still", "trust", "like", "made", "up", "people", "things", "feel",
+    "feels", "weird", "content", "digital", "learn", "learning", "text",
+    "meaning", "penguin", "lie", "everyone", "anything", "everything", "my",
+    "me", "him", "her", "us", "no", "yes", "yeah", "hey", "hello", "why",
+    "how", "when", "where", "who", "there", "here", "that", "this", "these",
+    "those", "am", "get", "got", "go", "going", "want", "need", "know",
+    "think", "say", "said", "tell", "told", "make", "makes", "well", "too",
+    "very", "much", "more", "most", "some", "any", "all", "one", "two",
+    "lets", "thats", "dont", "doesnt", "isnt", "wont", "cant", "aint",
+    "bout", "cuz", "wanna", "gonna", "kinda", "tho", "chatgpt", "llm",
+    "model", "models", "prompt", "bot", "study", "work", "time", "day",
+    "year", "world", "life", "money", "food", "water", "city", "home",
+    "house", "room", "book", "music", "movie", "game", "phone", "computer",
+    "system", "data", "code", "server", "cloud", "man", "woman", "child",
+    "school", "air", "video", "clip", "song", "album", "stream", "channel",
+    "follow", "post", "comment", "reply", "sorry", "yeah", "nah", "gonna",
+    "wanna", "dunno", "tho", "im", "aint", "sup", "yo", "nah",
+}
+
+_WORD = re.compile(
+    r"[a-zàáảãạăằắặâầấậẩẫéèẻẽẹêềếệễìíỉĩịòóỏõọôồộổỗơờớợỡùúủũụ"
+    r"ưừừửữựỳýỷỹđ]+", re.IGNORECASE)
+
+
+def line_language(text: str) -> str:
+    """The language of one line: Vietnamese, English, or neither."""
+    text = text or ""
+    if not text.strip():
+        return ""
+    words = [w.lower() for w in _WORD.findall(text)]
+    if not words:
+        return ""
+    vi = sum(1 for w in words if w in _VI_WORDS)
+    en = sum(1 for w in words if w in _EN_WORDS)
+    if _VIETNAMESE.search(text):
+        vi += 3
+    if vi > en:
+        return "Vietnamese"
+    if en > vi:
+        return "English"
+    return ""
+
 
 def _language(lines, override: str = "") -> str:
     """The language the room is in, from what was said in it.
@@ -650,7 +717,16 @@ def _language(lines, override: str = "") -> str:
     if override:
         return override
     people = [said for who, said in lines if who != "the bot"]
-    text = " ".join(people[-6:]) if people else " ".join(said for _, said in lines)
+    votes: dict[str, int] = {}
+    for said in people[-8:]:
+        verdict = line_language(said)
+        if verdict:
+            votes[verdict] = votes.get(verdict, 0) + 1
+    if votes:
+        return max(votes.items(), key=lambda item: item[1])[0]
+    # Nothing to go on: the old test, on whatever there is.
+    text = " ".join(people[-6:]) if people else " ".join(
+        said for _, said in lines)
     return "Vietnamese" if _VIETNAMESE.search(text) else "English"
 
 
@@ -674,7 +750,7 @@ The room as it is right now:
 There are only three kinds of thing worth saying:
 - follow_up: pick up something they said earlier that is worth coming back to.
 - check_in: ask how one of them is doing, when there is something to ask about.
-- join: say something about the topic they were on, or about today - and "today" means the news you have read, which is usually more interesting than asking how somebody is.
+- join: say something about the thing they were actually talking about - the person, the game, the song, the exam, the thing that went wrong. The news is the last resort, not the first one, and it has to connect to something one of them is dealing with.
 
 This is the way a streamer talks to a chat that has gone quiet. If the room has been quiet for a minute, there is usually something to say - a thought about what they were talking about, a question, a reaction, something from today's news that connects. You are not interrupting anybody: nobody is talking.
 
@@ -688,15 +764,17 @@ If you want to say something about a specific fact, a number, a name or anything
 
 The lines under "What you already said" are yours. If nobody answered them, do not repeat them and do not pick the same subject again - move on and change the topic, or say something about today's news instead. A different remark about the same thing is still the same remark.
 
-The list under "Subjects you have already brought up" is the same thing one level up: those are the topics you have already had your say about. Do not pick one of them again - even from a different angle, even with different words. Pick something else, or say nothing.
+The list under "Subjects you have already brought up" is the same thing one level up: those are the topics you have already had your say about, and the words after "about:" are the words you used. Do not pick one of them again - even from a different angle, even with different words. Pick something else, or say nothing.
 
 Do not ask the same kind of question twice in a row either. If you already asked how somebody is doing, do not ask again - bring up something from today's news, or something else they were talking about. A room where every line is the same question gets muted, and then you are talking to nobody.
+
+And this is the one that matters most: a general remark about the same broad thing - technology, AI, the internet, how everything nowadays is overhyped, how people trust things they should not - has already been made in this room, and nobody answered it. It is the same remark in a new sentence every time, and a room that hears it three times stops hearing anything else you say. If that is the only remark you have, say QUIET.
 
 Answer on one line, in exactly this form:
 SPEAK <kind> | <the subject, in a few words> | <what to look up>
 QUIET <why not>
 
-The middle part is the subject, not the sentence - the line itself is written afterwards, and it will not be a version of what you write here. Name the thing: the person, the company, the topic. "Tidal removing AI songs" is a subject; "tidal is removing ai songs, how weird" is a sentence, and sentences are what the bot ends up sounding like.
+The middle part is the subject, not the sentence - the line itself is written afterwards, and it will not be a version of what you write here. Name the thing in as few words as you can, and it has to be ONE specific thing: "the new OpenAI video model", "Jade's exam on Friday", "that song from last night". "recent tech developments", "AI stuff", "the news" and "technology" are not subjects - they are the whole shelf, and a line about the whole shelf is the same line every time.
 
 The last part is what will be searched for before the line is written. Put a short search query there - the subject you want to know more about, so that what you say is about something real and current rather than about nothing. If the subject needs no looking up, put a dash.
 """
@@ -785,9 +863,15 @@ _SUBJECT_STOP = {
 
 
 def _subject_words(text: str) -> set:
-    """The words of a subject that name something."""
-    words = re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", text or "")
-    return {w.lower() for w in words if w.lower() not in _SUBJECT_STOP}
+    """The words of a subject that name something.
+
+    The same words the line-check uses, so that a subject the decision
+    named and the subject the line was actually about are measured the
+    same way. A decision that called its line "recent tech developments"
+    while the line was about AI music has to be caught by the words of
+    the line, not by the words it used to describe itself.
+    """
+    return topic_words(text)
 
 
 def _same_subject(new: str, used) -> bool:
@@ -1181,6 +1265,89 @@ def _words(text: str) -> set:
             if len(w) > 2}
 
 
+# The words that are only the furniture of a sentence: articles,
+# pronouns, auxiliaries, prepositions, conjunctions, and the handful of
+# Vietnamese ones that are in every other word. They are in half the
+# lines ever written, so a line that shares one of them with another
+# line has not really said the same thing - and a check that counted
+# them would call every Vietnamese line the same as every other one.
+_TOPIC_STOP = {
+    # English
+    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
+    "am", "and", "or", "but", "of", "in", "on", "at", "for", "to", "with",
+    "that", "this", "these", "those", "it", "its", "i", "you", "your",
+    "they", "we", "he", "she", "them", "him", "her", "me", "my", "us",
+    "not", "no", "yes", "so", "just", "still", "very", "really", "too",
+    "also", "there", "here", "what", "when", "where", "who", "why", "how",
+    "do", "does", "did", "can", "could", "will", "would", "should", "if",
+    "than", "then", "because", "as", "by", "from", "up", "down", "out",
+    "into", "over", "about", "after", "before", "all", "any", "some",
+    "more", "most", "much", "many", "one", "two", "get", "got", "like",
+    "lol", "ok", "okay", "ur", "ima", "dont", "doesnt", "isnt", "wont",
+    "cant", "aint", "lets", "thats", "tho", "cuz", "wanna", "gonna",
+    "kinda", "yo", "sup", "nah", "hmm", "huh", "wow", "omg", "yep",
+    # Vietnamese, written both ways: the room writes them with accents
+    # and without them, and the check has to see both.
+    "và", "va", "mà", "ma", "nhưng", "nhung", "rồi", "roi", "đây", "day",
+    "đó", "do", "này", "nay", "thế", "the", "vậy", "vay", "luôn", "luon",
+    "vẫn", "van", "cũng", "cung", "đều", "deu", "ra", "lên", "len",
+    "xuống", "xuong", "về", "ve", "từ", "tu", "bằng", "bang", "cho",
+    "với", "voi", "của", "cua", "là", "la", "có", "co", "không", "khong",
+    "được", "duoc", "thì", "thi", "mày", "may", "tao", "mình", "minh",
+    "anh", "em", "tui", "tớ", "to", "nó", "no", "ta", "chứ", "chu",
+    "hả", "ha", "nhỉ", "nhi", "nhé", "nhe", "ạ", "a", "à", "ơi", "oi",
+    "haha", "mấy", "may", "cái", "cai", "con", "nào", "nao", "gì", "gi",
+    "v", "l", "r", "e", "i", "j", "m8", "y", "u", "w", "k",
+    # The frame of an opinion. "lạ thật", "nghe", "thấy" and "nói" are
+    # in every remark anybody makes, so two remarks about entirely
+    # different things share them - and a check that counted them would
+    # call the deadline and the music the same story.
+    "lạ", "thật", "quá", "nghe", "thấy", "nói", "noi", "giống", "như",
+}
+
+_TOPIC_WORD = re.compile(
+    r"[\w\u00e0-\u1ef9\u0111]+", re.UNICODE)
+
+
+def topic_words(text: str) -> set:
+    """The words of a line that name what it is about.
+
+    The furniture is left out, so two lines about the same thing look
+    like two lines about the same thing even when they share none of
+    the small words.
+    """
+    words = [w.lower() for w in _TOPIC_WORD.findall(text or "")]
+    return {w for w in words if len(w) > 1 and w not in _TOPIC_STOP}
+
+
+def same_story(new: str, old: str, threshold: float = 0.35) -> bool:
+    """Are these two lines about the same thing?
+
+    The bot said fourteen lines in a row about AI content being
+    mediocre - "mấy bài về AI 2024 đọc xong thấy hù hù quá đấy", "mấy
+    bài về AI âm nhạc cũng vậy", "cái nhạc AI nghe như thiếu cái linh
+    hồn" - and every one of them was a different sentence about the
+    same remark. A word-for-word check does not see that: the sentences
+    share almost no words.
+
+    What they share is the subject. So the words that name the subject
+    are counted, and when a third of the new line's words are already
+    in an old one, it is the same remark again.
+    """
+    new_words = topic_words(new)
+    old_words = topic_words(old)
+    if not new_words or not old_words:
+        return False
+    shared = new_words & old_words
+    if len(shared) / len(new_words) >= threshold:
+        return True
+    # A short new line that is entirely inside an old one is the same
+    # remark, whatever the words are.
+    if len(new_words) <= 4 and new_words <= old_words:
+        return True
+    return False
+
+
 def repeats(text: str, lines, threshold: float = 0.8) -> bool:
     """Is this line the same thing as one the bot already said?
 
@@ -1188,13 +1355,16 @@ def repeats(text: str, lines, threshold: float = 0.8) -> bool:
     on and change the subject. A bot that says the same sentence every
     two minutes is not talking, it is stuck - and it reads worse than
     saying nothing at all.
+
+    Only the last few of the bot's own lines count. A subject the bot
+    came back to a week later is not a repetition; a subject it is
+    still on is.
     """
     new = _words(text)
     if not new:
         return False
-    for who, said in lines or ():
-        if who != "the bot":
-            continue
+    said_before = [said for who, said in (lines or ()) if who == "the bot"]
+    for said in said_before[-4:]:
         old = _words(said)
         if not old:
             continue
@@ -1202,6 +1372,10 @@ def repeats(text: str, lines, threshold: float = 0.8) -> bool:
         # rather than overlap: a longer old line that contains the new
         # one is still the same remark.
         if len(new & old) / len(new) >= threshold:
+            return True
+    # And the same remark in different words.
+    for said in said_before[-4:]:
+        if same_story(text, said):
             return True
     return False
 
@@ -1313,7 +1487,13 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     note_proactive(channel_id, now)
     # Remember the subject, not just the sentence. The sentences change
     # and the subject does not - it is what she keeps coming back to.
-    note_subject(channel_id, target)
+    #
+    # And the subject is the one the line is actually about, not the one
+    # the decision claimed. The decision called it "recent tech
+    # developments" and the line was about AI music; the words of the
+    # line are what the next decision has to avoid.
+    note_subject(channel_id,
+                 f"{target} - about: {' '.join(sorted(topic_words(line)))}")
     # And keep the whole state, so a deploy does not wipe the memory of
     # having spoken and start the flood over.
     await save_state(channel_id)

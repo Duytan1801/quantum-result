@@ -343,6 +343,138 @@ async def test_the_room_is_read_before_the_web():
                "asked for English" in note)
 
 
+# The eleven lines the bot said in a row on the 29th of November. Every
+# one of them was a different sentence about the same remark.
+STREAM = [
+    "mấy bài về AI 2024 đọc xong thấy hù hù quá đấy, toàn nói chung chung mà không có",
+    "mấy bài về AI âm nhạc cũng vậy, toàn nói lớn mà không có gì mới =))))",
+    "chứ bài nào cũng nói lớn mà không có gì mới hết =))",
+    "mấy nghệ thuật số mấy giờ cũng thế, toàn nền tảng blockchain rối mà không biết c",
+    "mấy công cụ video sinh lại cũng thế, nói lớn lắm mà xong chỉ có vài giây mà khôn",
+    "mấy video dài giờ lại viral hơn clip ngắn, lạ thật =))",
+    "cái leaderboard AI hôm nay thấy nó xìng xìng lắm sao =))))))))))))",
+    "mấy đứa làm nhạc bằng AI nghe có vẻ dễ quá, mà sao nghe vẫn lạ vậy =))",
+    "cái nhạc AI nghe như thiếu cái linh hồn gì đó, lạ thật =))",
+    "mấy đứa vẽ tranh bằng AI thế nào, nó cũng có vẻ thiếu cái gì đó vậy =))",
+    "clip AI cũng thế, nhìn vài giây là thấy lạ lạ =))",
+]
+
+
+def test_the_same_remark_is_caught():
+    print()
+    print("=" * 70)
+    print("THE SAME REMARK, IN A NEW SENTENCE")
+    print("=" * 70)
+
+    from proactive import same_story, topic_words
+
+    # The words of a line are the ones that name what it is about.
+    check_true("the furniture is left out",
+               "mấy" not in topic_words("mấy bài về AI"))
+    check_true("and the subject is kept",
+               "ai" in topic_words("mấy bài về AI"))
+    check_true("and so is the Vietnamese",
+               "nhạc" in topic_words("cái nhạc AI nghe lạ thật"))
+
+    # Two lines about the same thing.
+    check_true("the same story is caught",
+               same_story(STREAM[1], STREAM[0]))
+    check_true("and another one",
+               same_story(STREAM[8], STREAM[7]))
+    check_true("even with different words",
+               same_story("mấy bài về AI phim ảnh cũng thế, toàn nói lớn mà "
+                          "không có gì mới", STREAM[1]))
+
+    # A line about something else is not caught.
+    check_true("a different story is left alone",
+               not same_story("cái deadline nó lùi hoài vậy, lạ thật",
+                              STREAM[0]))
+    check_true("and another",
+               not same_story("mình thấy con mèo nhà e ngủ suốt",
+                              STREAM[8]))
+
+    # And the check is used on the bot's own recent lines.
+    from proactive import repeats
+
+    room = [("Jade", "mệt quá đi"),
+            ("the bot", "mấy bài về AI 2024 đọc xong thấy hù hù quá đấy"),
+            ("the bot", "mấy bài về AI âm nhạc cũng vậy, toàn nói lớn mà không có gì mới"),
+            ("the bot", "cái nhạc AI nghe như thiếu cái linh hồn gì đó, lạ thật")]
+    check_true("a line that says the same thing again is dropped",
+               repeats("mấy bài về AI âm nhạc cũng vậy, toàn nói lớn mà không "
+                       "có gì mới", room))
+    check_true("and the same story in other words",
+               repeats("mấy bài về AI phim ảnh cũng vậy, toàn nói lớn mà không "
+                       "có gì mới", room))
+    check_true("a line about something else is fine",
+               not repeats("cái deadline nó lùi hoài vậy, lạ thật", room))
+
+
+def test_the_subject_is_what_the_line_was_about():
+    print()
+    print("=" * 70)
+    print("THE SUBJECT IS WHAT THE LINE WAS ABOUT")
+    print("=" * 70)
+
+    from proactive import _same_subject
+
+    # The bot called its line "recent tech developments" and the line
+    # was about AI music. The subject that is stored has to be the one
+    # the line was about, or the next decision picks the same thing.
+    used = []
+    for line in STREAM:
+        used.append("recent tech developments - about: "
+                    + " ".join(sorted(proactive.topic_words(line))))
+
+    check_true("the same subject is caught",
+               _same_subject("AI art platforms", used[-3:]))
+    check_true("and another one",
+               _same_subject("AI music tools", used[-3:]))
+    check_true("a different subject is not",
+               not _same_subject("Jade's exam on Friday", used[-3:]))
+    check_true("and neither is a general one that names nothing",
+               not _same_subject("the deadline for the project", used[-3:]))
+
+
+def test_the_language_of_the_room():
+    print()
+    print("=" * 70)
+    print("THE LANGUAGE OF THE ROOM")
+    print("=" * 70)
+
+    from proactive import line_language
+
+    # Half the room writes Vietnamese without accents.
+    check("an unaccented Vietnamese line is Vietnamese",
+          line_language("U con cua a day"), "Vietnamese")
+    check("and another",
+          line_language("oke luon em nhe"), "Vietnamese")
+    check("and another",
+          line_language("Uk nhat vl ba noi oi"), "Vietnamese")
+    check("and another",
+          line_language("em noi v a buon that day :>"), "Vietnamese")
+    check("an accented one is Vietnamese",
+          line_language("mình search rồi mà không có entry"), "Vietnamese")
+
+    check("an English line is English",
+          line_language("Ya so ur irreliable lain"), "English")
+    check("and another",
+          line_language("but anw i feel so deja vu"), "English")
+
+    # And the room's language is the one the people are using.
+    lines = [("Jade", "em noi v a buon that day :>"),
+             ("Jade", "E thich a ma"),
+             ("Jade", "S M HOC CACH TEXT KHONG DAU ROI")]
+    check("the room's language is Vietnamese",
+          proactive._language(lines), "Vietnamese")
+
+    lines = [("Jade", "Ya so ur irreliable lain"),
+             ("Jade", "no its bout other stuff"),
+             ("Jade", "but anw i feel so deja vu")]
+    check("and English when they are speaking English",
+          proactive._language(lines), "English")
+
+
 async def run_tests():
     await test_the_state_survives_a_restart()
     await test_there_is_no_cap_on_how_often_it_speaks()
@@ -351,6 +483,9 @@ async def run_tests():
     await test_the_room_can_ask_for_a_language()
     await test_the_kinship_terms_are_checked()
     await test_the_room_is_read_before_the_web()
+    test_the_same_remark_is_caught()
+    test_the_subject_is_what_the_line_was_about()
+    test_the_language_of_the_room()
 
     print()
     print("=" * 70)
