@@ -180,7 +180,8 @@ class ChannelState:
     __slots__ = ("last_human", "last_bot", "last_proactive",
                  "day", "today", "awaiting_reply", "ignored", "subjects",
                  "hour_stamps", "silenced_until", "language",
-                 "language_until", "dirty", "loaded")
+                 "language_until", "dirty", "loaded", "last_decision",
+                 "last_decision_at")
 
     def __init__(self):
         self.last_human = 0.0
@@ -208,6 +209,12 @@ class ChannelState:
         self.dirty: set[str] = set()
         # Whether the stored state has been read into this one yet.
         self.loaded = False
+        # What the bot last decided in this room, and when. A bot that
+        # says nothing gives no reason, so the reason is kept - otherwise
+        # every silence is a mystery and the only way to find out is to
+        # read the logs, which nobody can do.
+        self.last_decision: str = ""
+        self.last_decision_at: float = 0.0
 
 
 STATE: dict[str, ChannelState] = {}
@@ -241,7 +248,8 @@ def state_for(channel_id: str) -> ChannelState:
 
 _STATE_FIELDS = ("last_proactive", "ignored", "subjects", "hour_stamps",
                  "silenced_until", "language", "language_until", "day",
-                 "today", "awaiting_reply")
+                 "today", "awaiting_reply", "last_decision",
+                 "last_decision_at")
 
 
 def _state_fields(state: ChannelState) -> dict:
@@ -257,6 +265,8 @@ def _state_fields(state: ChannelState) -> dict:
         "day": state.day or "",
         "today": str(state.today),
         "awaiting_reply": str(state.awaiting_reply or 0.0),
+        "last_decision": state.last_decision or "",
+        "last_decision_at": str(state.last_decision_at or 0.0),
     }
 
 
@@ -283,6 +293,8 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
     state.language = (fields.get("language") or "").strip()
     state.day = (fields.get("day") or "").strip()
     state.today = int(_number("today"))
+    state.last_decision = (fields.get("last_decision") or "").strip()
+    state.last_decision_at = _number("last_decision_at")
 
     subjects = [s.strip() for s in (fields.get("subjects") or "").split("|")]
     state.subjects = [s for s in subjects if s][-3:]
@@ -396,6 +408,21 @@ def note_proactive(channel_id: str, when: float | None = None) -> None:
     state.hour_stamps.append(now)
     _changed(state, "last_proactive", "day", "today", "hour_stamps",
              "awaiting_reply")
+
+
+def note_decision(channel_id: str, what: str,
+                  when: float | None = None) -> None:
+    """What the bot decided in this room, and why it did what it did.
+
+    A bot that says nothing gives no reason, so the reason is kept. The
+    tick is the quietest part of the bot: when it stops, nothing happens
+    and there is nothing to look at. Without this, every silence is a
+    mystery and the only way to find out is the logs.
+    """
+    state = state_for(channel_id)
+    state.last_decision = str(what or "")[:240]
+    state.last_decision_at = when if when is not None else time.time()
+    _changed(state, "last_decision", "last_decision_at")
 
 
 def note_reply(channel_id: str, when: float | None = None,
@@ -768,7 +795,9 @@ The list under "Subjects you have already brought up" is the same thing one leve
 
 Do not ask the same kind of question twice in a row either. If you already asked how somebody is doing, do not ask again - bring up something from today's news, or something else they were talking about. A room where every line is the same question gets muted, and then you are talking to nobody.
 
-And this is the one that matters most: a general remark about the same broad thing - technology, AI, the internet, how everything nowadays is overhyped, how people trust things they should not - has already been made in this room, and nobody answered it. It is the same remark in a new sentence every time, and a room that hears it three times stops hearing anything else you say. If that is the only remark you have, say QUIET.
+And this is the one that matters most: a general remark about the same broad thing - technology, AI, the internet, how everything nowadays is overhyped, how people trust things they should not - has already been made in this room, and nobody answered it. It is the same remark in a new sentence every time, and a room that hears it three times stops hearing anything else you say. If the only thing you could say is that general remark, say QUIET.
+
+But that is about the general remark, not about the room. If the room is talking about AI, that does not make the room a subject - the subject is the specific thing in it: what somebody said about it, what they are dealing with, what went wrong, what they are waiting for. "its learning" and "the AI cannot learn text properly" are subjects; "AI content" is not. Say the specific thing, or say nothing - but do not go quiet just because the room happens to be talking about something broad.
 
 Answer on one line, in exactly this form:
 SPEAK <kind> | <the subject, in a few words> | <what to look up>
@@ -1498,6 +1527,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     )
     if not kind:
         print(f"proactive: staying quiet in {channel_id} - nothing worth saying")
+        note_decision(channel_id, "QUIET - nothing worth saying", now)
+        await save_state(channel_id)
         return ""
 
     # Look something up, so the line is about something real. The
@@ -1542,11 +1573,16 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     text = await _write(target, found_text=found)
     if not text:
         print(f"proactive: no line came back in {channel_id}")
+        note_decision(channel_id, f"dropped - no line came back "
+                                  f"(about {target})", now)
+        await save_state(channel_id)
         return ""
 
     ok, why = check_line(text, roster)
     if not ok:
         print(f"proactive: dropping the line in {channel_id} - {why}")
+        note_decision(channel_id, f"dropped - {why}", now)
+        await save_state(channel_id)
         return ""
 
     # The same remark twice is not a remark. If the model ignored the
@@ -1554,6 +1590,9 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     if repeats(text, lines):
         print(f"proactive: dropping the line in {channel_id} - it repeats "
               f"what was already said")
+        note_decision(channel_id, "dropped - it repeats what was already said",
+                      now)
+        await save_state(channel_id)
         return ""
 
     # And the self-check: the same point in other words, or in another
@@ -1588,25 +1627,41 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         if not kind2:
             print(f"proactive: nothing else worth saying in {channel_id} - "
                   f"staying quiet")
+            note_decision(channel_id,
+                          f"dropped - {first_line!r} was a remark the room "
+                          f"had already heard, and there was nothing else",
+                          now)
+            await save_state(channel_id)
             return ""
         found2 = await gather(query2) if query2 else ""
         text = await _write(target2, avoid=first_line, found_text=found2)
         if not text:
             print(f"proactive: no line came back in {channel_id}")
+            note_decision(channel_id, "dropped - no second line came back", now)
+            await save_state(channel_id)
             return ""
         ok, why = check_line(text, roster)
         if not ok:
             print(f"proactive: dropping the line in {channel_id} - {why}")
+            note_decision(channel_id, f"dropped - {why}", now)
+            await save_state(channel_id)
             return ""
         if repeats(text, lines):
             print(f"proactive: dropping the line in {channel_id} - it repeats "
                   f"what was already said")
+            note_decision(channel_id,
+                          "dropped - it repeats what was already said", now)
+            await save_state(channel_id)
             return ""
         still = await _same_remark(text, list(said_before) + [first_line],
                                    bot_name=bot_name)
         if still:
             print(f"proactive: dropping the line in {channel_id} - it is "
                   f"still the same remark")
+            note_decision(channel_id,
+                          "dropped - the second line was the same remark too",
+                          now)
+            await save_state(channel_id)
             return ""
 
     line = clean_line(text)
@@ -1621,6 +1676,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
 
     sent = await send_long(channel, line, render_math=False)
     if not sent:
+        note_decision(channel_id, "dropped - the line could not be sent", now)
+        await save_state(channel_id)
         return ""
     # It was said, so it is part of the room now. The bot has to be able
     # to find its own words when somebody asks about them later.
@@ -1637,6 +1694,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
                  f"{target} - about: {' '.join(sorted(topic_words(line)))}")
     # And keep the whole state, so a deploy does not wipe the memory of
     # having spoken and start the flood over.
+    note_decision(channel_id, f"said - {line}", now)
     await save_state(channel_id)
     print(f"proactive: said something in {channel_id}: {line}")
     return line

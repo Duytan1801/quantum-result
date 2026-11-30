@@ -102,6 +102,8 @@ async def test_the_state_survives_a_restart():
         state.language = "English"
         state.language_until = 1700010000.0
         state.hour_stamps = [1700000000.0, 1700000100.0]
+        state.last_decision = "said - the deadline slipped again"
+        state.last_decision_at = 1700000200.0
         state.dirty = set(proactive._STATE_FIELDS)
 
         await proactive.save_state(ROOM)
@@ -118,6 +120,8 @@ async def test_the_state_survives_a_restart():
         check("the silence survived", state.silenced_until, 1700003600.0)
         check("the language survived", state.language, "English")
         check("the burst count survived", len(state.hour_stamps), 2)
+        check("the last decision survived", state.last_decision,
+              "said - the deadline slipped again")
 
         # And it is written back the same way it was read.
         stored.clear()
@@ -127,6 +131,8 @@ async def test_the_state_survives_a_restart():
               stored[ROOM]["ignored"], "2")
         check("the subjects are stored as one string",
               stored[ROOM]["subjects"], "the anime thing | the weather")
+        check("the decision is stored as a string",
+              stored[ROOM]["last_decision"], "said - the deadline slipped again")
 
         # Only what changed is written, so a room that is behaving itself
         # does not make a request per field for every message.

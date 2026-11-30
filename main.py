@@ -590,6 +590,32 @@ def proactive_status():
             model = ""
         out.append(f"    model: {model or 'the default chain'}")
 
+        # What the bot last decided in this room, and when. A silence
+        # with no reason is a mystery, and the only other place the
+        # reason exists is the logs, which nobody can read.
+        if state.last_decision:
+            when = (time.strftime("%H:%M:%S", time.localtime(state.last_decision_at))
+                    if state.last_decision_at else "-")
+            out.append(f"    last decision ({when}): {state.last_decision}")
+
+    # What the decision has to work with. The news is the one thing it
+    # can bring that the room has not already said, so whether the feed
+    # is alive is part of whether the bot has anything to say.
+    try:
+        items = asyncio.run(_read_news())
+        out.append(f"news items for the decision: {len(items)}")
+        for item in items[:3]:
+            try:
+                from newsfeed import brief
+
+                text = brief(item)
+            except Exception:
+                text = str(item)[:120]
+            if text:
+                out.append(f"  - {text[:160]}")
+    except Exception as exc:
+        out.append(f"news items for the decision: FAILED ({exc})")
+
     return "\n".join(out) + "\n"
 
 
