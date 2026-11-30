@@ -139,6 +139,9 @@ WAITING: dict[str, asyncio.Task] = {}
 # and the replies use the same copy.
 NEWS_CACHE: tuple[float, list] | None = None
 NEWS_CACHE_TTL = 300
+# What the last read of the news channel found: how many posts were there,
+# how many of them were digests, and what went wrong if something did.
+NEWS_STATUS: dict = {}
 
 # The model each room chose with !model, and when it was last read. The
 # choice changes rarely, so it is kept here rather than read from the
@@ -197,8 +200,12 @@ async def _read_news(limit: int = 8, *, force: bool = False) -> list:
 
     Only recent posts are taken. News that is three days old is not what
     happened today, and somebody reading a remark about it would know it.
+
+    What was found is counted, and the count is kept: an empty feed and a
+    feed the parser does not recognise any more look the same from the
+    outside, and they are different faults with different fixes.
     """
-    global NEWS_CACHE
+    global NEWS_CACHE, NEWS_STATUS
 
     now = time.time()
     if not force and NEWS_CACHE and now - NEWS_CACHE[0] < NEWS_CACHE_TTL:
@@ -209,14 +216,18 @@ async def _read_news(limit: int = 8, *, force: bool = False) -> list:
     channel = bot.get_channel(int(NEWS_CHANNEL_ID))
     if channel is None:
         print(f"news channel {NEWS_CHANNEL_ID} not found")
+        NEWS_STATUS = {"channel": False, "seen": 0, "parsed": 0,
+                        "error": "the channel was not found"}
         return []
 
     cutoff = now - NEWS_MAX_AGE_HOURS * 3600
     items = []
+    seen = 0
     try:
         async for message in channel.history(limit=40):
             if message.author.id == bot.user.id:
                 continue
+            seen += 1
             if message.created_at.timestamp() < cutoff:
                 break
             parsed = parse_news(message.content or "")
@@ -228,7 +239,12 @@ async def _read_news(limit: int = 8, *, force: bool = False) -> list:
                 break
     except Exception as exc:
         print(f"could not read the news channel: {exc}")
+        NEWS_STATUS = {"channel": True, "seen": seen, "parsed": len(items),
+                        "error": str(exc)[:120]}
 
+    if not NEWS_STATUS.get("error"):
+        NEWS_STATUS = {"channel": True, "seen": seen, "parsed": len(items),
+                        "error": ""}
     NEWS_CACHE = (now, items)
     return items
 
@@ -619,7 +635,13 @@ def proactive_status():
     # is alive is part of whether the bot has anything to say.
     try:
         items = asyncio.run(_read_news())
+        status = NEWS_STATUS or {}
         out.append(f"news items for the decision: {len(items)}")
+        out.append(f"  posts read: {status.get('seen', '?')}  "
+                   f"digests in them: {status.get('parsed', '?')}  "
+                   f"channel found: {status.get('channel', '?')}"
+                   + (f"  error: {status.get('error')}"
+                      if status.get("error") else ""))
         for item in items[:3]:
             try:
                 from newsfeed import brief
@@ -631,6 +653,20 @@ def proactive_status():
                 out.append(f"  - {text[:160]}")
     except Exception as exc:
         out.append(f"news items for the decision: FAILED ({exc})")
+
+    # And the other way in: the search the decision can ask for before it
+    # speaks. Without a key it has nothing to look up, and a line about
+    # something current is a line it cannot check.
+    try:
+        from config import LANGSEARCH_API_KEY
+
+        if LANGSEARCH_API_KEY:
+            out.append("the search before speaking: ready")
+        else:
+            out.append("the search before speaking: NO KEY - it can only "
+                       "talk about what is in the room")
+    except Exception as exc:
+        out.append(f"the search before speaking: FAILED ({exc})")
 
     return "\n".join(out) + "\n"
 
