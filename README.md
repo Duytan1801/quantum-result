@@ -461,6 +461,22 @@ decision can bring that the room has not already said, so whether the feed is
 alive is part of whether the bot has anything to say — and an empty feed is
 a fact about the bot that used to be invisible.
 
+It turned out to be invisible *and* broken. The reader asked each Discord
+message for a `source_url`, which is not an attribute a Discord message has —
+the links are inside the digest post, and the parser had already found them.
+The error ended the whole read on the first digest, so the feed had been
+empty for days. The bot had no news, the room's own topics ran out, and the
+decision said QUIET and stayed quiet: a bot that is not boring because it has
+nothing to say, but because its only source of anything new had been dead
+for a week. One post that cannot be read no longer ends the feed either, and
+the status page says what was read and how much of it was a digest, so an
+empty feed and a feed the parser does not recognise any more do not look the
+same from the outside.
+
+With the feed back, the bot had something to say within a minute: a remark
+about a story from that day, in the room's language, about a thing nobody in
+the room had mentioned.
+
 ### The tests and the live bot
 
 The bot's record of its own behaviour lives in the live database, under a
