@@ -440,6 +440,41 @@ is written about something else. If that one is the same remark too, nothing
 is said. A filter that can only throw lines away makes a bot quiet; one that
 can change them makes it interesting.
 
+### What the bot was doing, and why it stopped
+
+The proactive tick is the quietest part of the bot. When it stops, nothing
+happens and there is nothing to look at, so every silence was a mystery and
+the only place the reason existed was the logs — which nobody can read.
+
+Now every decision is kept: what it decided, and what came of it — the line
+that was said, the line that was dropped and why, or the quiet. It is stored
+with the rest of the bot's own record of the room, so it survives a deploy,
+and `/proactive` shows it:
+
+```
+last decision (13:48:19): said - jade_m8 buồn à e?
+news items for the decision: 0
+```
+
+The news line is there for the same reason. The news is the one thing the
+decision can bring that the room has not already said, so whether the feed is
+alive is part of whether the bot has anything to say — and an empty feed is
+a fact about the bot that used to be invisible.
+
+### The tests and the live bot
+
+The bot's record of its own behaviour lives in the live database, under a
+scope of its own. A test that writes it writes over what the live bot is
+doing — the language somebody asked for, the count of lines nobody answered,
+the time of the last line.
+
+It happened: the room's own record came back with a language from 1970 and a
+counter of one, both of them a test's values, and the bot's behaviour
+followed the test instead of the room. The tests now get a store of their
+own, in memory, and the rooms they use are numbers that cannot be Discord
+ids. A test that wants to check the real functions against the real database
+asks for them by name.
+
 ### The right kinship term
 
 Damian is `anh`/`a` and Jade is `em`/`e`, and the bot calls them the same

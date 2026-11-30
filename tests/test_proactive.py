@@ -73,7 +73,7 @@ async def main():
     check("two minutes of silence is enough", PROACTIVE_MIN_IDLE_SECONDS, 120)
     check("the gap is ten minutes", PROACTIVE_MIN_GAP_MINUTES, 10)
 
-    channel = "1569657875368902666"
+    channel = "123456789"
     now = 1_700_000_000.0
 
     state = proactive.state_for(channel)
@@ -293,7 +293,11 @@ async def main():
             name = "lain2"
 
     async def fake_chat_channels():
-        return ["1569657875368902666"]
+        # A room of the test's own, not the room the bot is really in:
+        # the tick writes the state back at the end, and a test must
+        # never write over what the live bot is doing. The number is not
+        # a Discord id, so a stray write cannot land in a real room.
+        return ["123456789"]
 
     async def fake_is_shared(cid, channel=None):
         return True
@@ -361,7 +365,7 @@ async def main():
          storage.db_get_proactive_state) = old
 
     check_true("the tick speaks in a room it has not seen since the deploy",
-               spoke.get("line") == "1569657875368902666")
+               spoke.get("line") == "123456789")
 
     # And a room that is not a room - one person, no history - is still
     # left alone.

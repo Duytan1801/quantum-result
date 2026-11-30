@@ -48,7 +48,16 @@ import storage  # noqa: E402
 FAILED = []
 PASSED = 0
 
-ROOM = "1569657875368902666"
+# A room of the test's own. Not the room the bot is really in: this file
+# exercises the state the bot keeps about a room, and a test must never
+# write over what the live bot is doing - the language somebody asked
+# for, the count of lines nobody answered, the time of the last line.
+# That happened once: the live record came back with a language from 1970
+# and a counter of one, both of them a test's values.
+#
+# The number is not a Discord id - no id is that short - so a stray write
+# cannot land in a real room either.
+ROOM = "123456789"
 
 
 def check(label, got, want):
@@ -629,11 +638,12 @@ async def test_the_line_is_written_again_when_it_is_the_same_remark():
         return "the deadline for the project"
 
     old = (proactive_module.decide_moment, proactive_module.write_line,
-           proactive_module._same_remark, discord_utils.send_long)
+           proactive_module._same_remark, proactive_module.save_state,
+           discord_utils.send_long)
     (proactive_module.decide_moment, proactive_module.write_line,
-     proactive_module._same_remark,
+     proactive_module._same_remark, proactive_module.save_state,
      discord_utils.send_long) = (fake_decide, fake_write, fake_same_always,
-                                 fake_send)
+                                 fake_save, fake_send)
     try:
         line = await proactive_module.speak_once(
             channel_id=ROOM, channel=object(), bot=object(),
@@ -641,7 +651,7 @@ async def test_the_line_is_written_again_when_it_is_the_same_remark():
             people="Jade", channel_name="model", now=1700000000.0)
     finally:
         (proactive_module.decide_moment, proactive_module.write_line,
-         proactive_module._same_remark,
+         proactive_module._same_remark, proactive_module.save_state,
          discord_utils.send_long) = old
 
     check("the check ran on both lines", len(checks), 2)

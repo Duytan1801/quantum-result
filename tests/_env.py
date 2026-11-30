@@ -49,4 +49,44 @@ def need(*names: str) -> None:
         )
 
 
+def isolate_proactive_state() -> None:
+    """Keep the tests away from the bot's live record of its own behaviour.
+
+    That record lives in the live database, under a scope of its own, and
+    a test that writes it writes over what the live bot is doing: the
+    language somebody asked for, the count of lines nobody answered, the
+    time of the last line, the subjects it has already had.
+
+    It happened. The room's own record had a language from 1970 and a
+    counter of one, both of them a test's values, and the bot's behaviour
+    followed the test instead of the room - the count of lines nobody
+    answered was the test's, the language was the test's, and the day
+    counter was the test's.
+
+    So the tests get a store of their own, in memory. The real functions
+    are kept as `storage._real_db_get_proactive_state` and
+    `storage._real_db_set_proactive_state` for a test that wants to check
+    them against the real database.
+    """
+    import storage
+
+    if getattr(storage, "_proactive_state_isolated", False):
+        return
+    storage._real_db_get_proactive_state = storage.db_get_proactive_state
+    storage._real_db_set_proactive_state = storage.db_set_proactive_state
+    store: dict[str, dict] = {}
+
+    async def _get(channel_id):
+        return dict(store.get(str(channel_id)) or {})
+
+    async def _set(channel_id, fields):
+        store[str(channel_id)] = {str(k): str(v)
+                                  for k, v in (fields or {}).items()}
+
+    storage.db_get_proactive_state = _get
+    storage.db_set_proactive_state = _set
+    storage._proactive_state_isolated = True
+
+
 load_dotenv()
+isolate_proactive_state()

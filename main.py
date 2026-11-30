@@ -581,9 +581,25 @@ def proactive_status():
         if state.silenced_until > now:
             quiet_for = int((state.silenced_until - now) / 60)
         hour = len([t for t in state.hour_stamps if now - t < 3600])
+        # The language the bot is actually using, not the one somebody
+        # asked for once. A request that has expired is no longer the
+        # language of the room, and showing it as if it were is a lie
+        # about what the bot is doing.
+        try:
+            from proactive import current_language
+
+            asked = current_language(cid, now)
+        except Exception:
+            asked = ""
+        if asked:
+            language = f"{asked} (asked for)"
+        elif state.language:
+            language = "the room itself (an old request has expired)"
+        else:
+            language = "the room itself"
         out.append(f"    unanswered: {state.ignored}  this hour: {hour}  "
                    f"quiet for: {quiet_for}m  "
-                   f"language: {state.language or 'the room itself'}")
+                   f"language: {language}")
         try:
             model = asyncio.run(_room_model(cid))
         except Exception:
