@@ -904,9 +904,75 @@ def _same_subject(new: str, used) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# The self-check
+# ---------------------------------------------------------------------------
+
+# The line is checked after it is written, by a model that reads the line
+# and the lines before it.
+#
+# The word check catches a line that repeats itself in the same words. It
+# cannot catch the same remark in another language or in another sentence -
+# and the room's log had exactly that: "it just sounds so smooth but means
+# absolutely nothing" at 12:43, then "học text mà mượt như vậy mà ý nghĩa
+# chẳng có gì cả" at 13:09. Same point, no shared words, and the room was
+# told the same thing twice.
+#
+# This is the second pass the open-source recreation of Neuro-sama has: the
+# finished line is judged by a model, and the filter can change the line
+# rather than only throw it away. When it is the same remark, what comes
+# back is what to say instead.
+SELF_CHECK_PROMPT = """You are {bot_name}, in a chat room. You are about to say this, on your own, nobody asked you anything:
+
+"{line}"
+
+These are the lines you already said in this room:
+{before}
+
+Is the new line the same remark as one of them - the same point, the same opinion about the same thing, the same joke - even if it is worded differently, in a different language, or from a different angle?
+
+A new observation about a different thing is NEW. Only when the point is genuinely the same one is it SAME. If you are not sure, answer NEW.
+
+Answer in exactly two lines:
+SAME | <one specific thing to talk about instead, in a few words>
+NEW | <nothing>
+
+The second line is a DIFFERENT subject she can talk about now - not a description of the remark she repeated, and not the same subject in other words. If you cannot name a different subject, answer NEW.
+"""
+
+
+async def _same_remark(line: str, said_before, bot_name: str = "Lain") -> str:
+    """Is this the same remark she has already made?
+
+    Returns "" when the line is new, and a subject when it is not - the
+    subject to talk about instead. A check that cannot be run returns ""
+    as well: a bot that is silent because a filter failed is worse than
+    a bot that says one line too many.
+    """
+    before = [str(s).strip() for s in (said_before or []) if str(s).strip()][-5:]
+    if not before:
+        return ""
+    listing = "\n".join(f"- {s[:200]}" for s in before)
+    prompt = SELF_CHECK_PROMPT.format(bot_name=bot_name,
+                                      line=(line or "")[:300],
+                                      before=listing)
+    for model in MOMENT_MODELS:
+        text = await _complete(model, [{"role": "user", "content": prompt}],
+                               max_tokens=100, thinking=False)
+        if not text:
+            continue
+        first = text.strip().splitlines()[0].strip()
+        if first.upper().startswith("NEW"):
+            return ""
+        if first.upper().startswith("SAME"):
+            _, _, rest = first.partition("|")
+            return rest.strip()
+    return ""
+
+
 async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                         lines, now: float, news=None,
-                        idle_minutes=None, subjects=()) -> tuple[str, str, str]:
+                        idle_minutes=None, subjects=(), avoid: str = "") -> tuple[str, str, str]:
     """Does the bot have something it wants to say?
 
     The small model reads the room and answers with one of the three
@@ -919,6 +985,12 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
     sometimes answers with the same thing anyway. A repeated subject is
     asked about once more, with the subject named at it; if it comes
     back the same, she says nothing.
+
+    `avoid` is a line she has just written and been told is the same
+    remark the room has already heard. The decision is asked again with
+    that line in front of it, and with the subject she used added to the
+    ones she has already had - so the second decision cannot land on the
+    same story either.
     """
     context = _context_text(channel_name=channel_name, people=people,
                              lines=lines, now=now, news=news,
@@ -936,6 +1008,14 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                 + ", ".join(used[-3:])
                 + ". Do not pick one of them, and do not pick another angle "
                 "on the same story. Pick something else entirely, or say "
+                "QUIET.\n"
+            )
+        if avoid:
+            ask += (
+                "\nYou were about to say this: " + avoid + "\n"
+                "The room has already heard that point. Do not say it again "
+                "- not in other words, not in another language, not from "
+                "another angle. Pick a different subject entirely, or say "
                 "QUIET.\n"
             )
         repeated = False
@@ -1046,7 +1126,8 @@ async def write_line(*, kind: str, target: str, bot_name: str,
                      bot_aliases=(), roster=None, speaker=None,
                      user_facts: dict | None = None, voice_lines=(),
                      history=(), news=None, found="", language="",
-                     said_before=(), lines=(), model: str = "") -> str:
+                     said_before=(), lines=(), avoid: str = "",
+                     model: str = "") -> str:
     """The sentence itself, in the room's voice.
 
     This is Neuro-sama's shape: one prompt - the character, what she
@@ -1082,6 +1163,7 @@ async def write_line(*, kind: str, target: str, bot_name: str,
         found=found,
         target=target,
         lines=lines,
+        avoid=avoid,
     )
     messages = [{"role": "system", "content": system},
                 {"role": "user", "content": turn}]
@@ -1438,20 +1520,26 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # saying now. The room asked for English, and the bot answered in
     # English and then went back to Vietnamese on the next line.
     language = current_language(channel_id, now) or _language(lines)
-    text = await write_line(
-        kind=kind,
-        target=target,
-        bot_name=bot_name,
-        bot_aliases=bot_aliases,
-        roster=roster,
-        voice_lines=voice_lines,
-        news=news,
-        found=found,
-        language=language,
-        said_before=said_before,
-        lines=lines,
-        model=model,
-    )
+
+    async def _write(subject: str, avoid: str = "", found_text: str = "") -> str:
+        """One line, written for this subject."""
+        return await write_line(
+            kind=kind,
+            target=subject,
+            bot_name=bot_name,
+            bot_aliases=bot_aliases,
+            roster=roster,
+            voice_lines=voice_lines,
+            news=news,
+            found=found_text,
+            language=language,
+            said_before=said_before,
+            lines=lines,
+            avoid=avoid,
+            model=model,
+        )
+
+    text = await _write(target, found_text=found)
     if not text:
         print(f"proactive: no line came back in {channel_id}")
         return ""
@@ -1467,6 +1555,59 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         print(f"proactive: dropping the line in {channel_id} - it repeats "
               f"what was already said")
         return ""
+
+    # And the self-check: the same point in other words, or in another
+    # language, is the same remark. The word check cannot see that, so a
+    # model reads the line and the lines before it.
+    #
+    # When it is the same remark, the line is not thrown away: it is
+    # written again, about something else. A filter that can only throw
+    # lines away makes the bot quiet; one that can change them makes it
+    # interesting.
+    first_line = text
+    again = await _same_remark(text, said_before, bot_name=bot_name)
+    if again:
+        print(f"proactive: the self-check says {first_line!r} is a remark "
+              f"the room has already heard - looking for something else")
+        # The subject is what the decision is for, so the decision is
+        # asked again - with the line in front of it, and with the
+        # subject she just used added to the ones she has already had.
+        # A second decision that lands on the same story is refused by
+        # the subject check, and she says nothing.
+        kind2, target2, query2 = await decide_moment(
+            bot_name=bot_name,
+            people=people,
+            channel_name=channel_name or f"channel {channel_id}",
+            lines=lines,
+            now=now,
+            news=news,
+            idle_minutes=idle_minutes,
+            subjects=list(state.subjects) + [target],
+            avoid=first_line,
+        )
+        if not kind2:
+            print(f"proactive: nothing else worth saying in {channel_id} - "
+                  f"staying quiet")
+            return ""
+        found2 = await gather(query2) if query2 else ""
+        text = await _write(target2, avoid=first_line, found_text=found2)
+        if not text:
+            print(f"proactive: no line came back in {channel_id}")
+            return ""
+        ok, why = check_line(text, roster)
+        if not ok:
+            print(f"proactive: dropping the line in {channel_id} - {why}")
+            return ""
+        if repeats(text, lines):
+            print(f"proactive: dropping the line in {channel_id} - it repeats "
+                  f"what was already said")
+            return ""
+        still = await _same_remark(text, list(said_before) + [first_line],
+                                   bot_name=bot_name)
+        if still:
+            print(f"proactive: dropping the line in {channel_id} - it is "
+                  f"still the same remark")
+            return ""
 
     line = clean_line(text)
     if not line:

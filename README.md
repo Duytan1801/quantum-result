@@ -424,6 +424,22 @@ line are what the next decision has to avoid. The moment prompt now asks for
 one specific thing and says plainly that "recent tech developments", "AI
 stuff" and "the news" are not subjects.
 
+**The second pass.** A word check cannot see the same remark in another
+language, and the room's log had exactly that: `it just sounds so smooth but
+means absolutely nothing` at 12:43, then `học text mà mượt như vậy mà ý nghĩa
+chẳng có gì cả` at 13:09 — the same point, no shared words. So the finished
+line is read by a model, together with the bot's own last lines, and asked
+whether the *point* is one the room has already heard.
+
+This is the second pass the open-source recreation of Neuro-sama has: the
+line is judged after it is written, and the filter can change the line rather
+than only throw it away. When the check says the point is the same one, the
+decision is asked again — with the line in front of it, and with the subject
+she had just used added to the ones she has already had — and the second line
+is written about something else. If that one is the same remark too, nothing
+is said. A filter that can only throw lines away makes a bot quiet; one that
+can change them makes it interesting.
+
 ### The right kinship term
 
 Damian is `anh`/`a` and Jade is `em`/`e`, and the bot calls them the same

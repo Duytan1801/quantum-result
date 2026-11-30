@@ -475,6 +475,174 @@ def test_the_language_of_the_room():
           proactive._language(lines), "English")
 
 
+async def test_the_same_point_is_caught_even_in_another_language():
+    print()
+    print("=" * 70)
+    print("THE SAME POINT, IN ANOTHER LANGUAGE")
+    print("=" * 70)
+
+    # The real pair from the room. The second line is the first one in
+    # Vietnamese: "it just sounds so smooth but means absolutely nothing"
+    # and "học text mà mượt như vậy mà ý nghĩa chẳng có gì cả". Not one
+    # word in common, and the same point - so the word check cannot see
+    # it, and a model can.
+    before = ["ai writing all the content now feels kinda weird lol",
+              "it just sounds so smooth but means absolutely nothing lol"]
+    line = "học text mà mượt như vậy mà ý nghĩa chẳng có gì cả lol"
+
+    check_true("the word check cannot see it",
+               not proactive.repeats(line, [("the bot", s) for s in before]))
+
+    async def fake_same(model, messages, max_tokens=200, thinking=False):
+        prompt = messages[0]["content"]
+        check_true("the check shows the line", "mượt" in prompt)
+        check_true("and the lines before it",
+                   "smooth but means" in prompt)
+        return "SAME | smooth but meaningless content"
+
+    old = proactive._complete
+    proactive._complete = fake_same
+    try:
+        got = await proactive._same_remark(line, before)
+    finally:
+        proactive._complete = old
+    check("the check names what to say instead",
+          got, "smooth but meaningless content")
+
+    async def fake_new(model, messages, max_tokens=200, thinking=False):
+        return "NEW |"
+
+    old = proactive._complete
+    proactive._complete = fake_new
+    try:
+        got = await proactive._same_remark(line, before)
+    finally:
+        proactive._complete = old
+    check("a new line is not stopped", got, "")
+
+    # A check that cannot be run does not silence the bot.
+    async def fake_broken(model, messages, max_tokens=200, thinking=False):
+        return ""
+
+    old = proactive._complete
+    proactive._complete = fake_broken
+    try:
+        got = await proactive._same_remark(line, before)
+    finally:
+        proactive._complete = old
+    check("a filter that fails does not stop the line", got, "")
+
+
+async def test_the_line_is_written_again_when_it_is_the_same_remark():
+    print()
+    print("=" * 70)
+    print("THE LINE IS WRITTEN AGAIN, NOT THROWN AWAY")
+    print("=" * 70)
+
+    import discord_utils
+    import proactive as proactive_module
+
+    first = "học text mà mượt như vậy mà ý nghĩa chẳng có gì cả lol"
+    second = "cái deadline nộp cuối tuần này lùi hoài, hơi ghê"
+
+    written = []
+    checks = []
+    decided = []
+
+    async def fake_decide(**kwargs):
+        decided.append(kwargs)
+        if len(decided) == 1:
+            return "join", "text learning", ""
+        return "join", "the deadline for the project", ""
+
+    async def fake_write(**kwargs):
+        written.append(kwargs)
+        return first if len(written) == 1 else second
+
+    async def fake_same_remark(line, said_before, bot_name="Lain"):
+        checks.append(line)
+        return "the deadline for the project" if len(checks) == 1 else ""
+
+    async def fake_gather(query, **kwargs):
+        return ""
+
+    sent = []
+
+    async def fake_send(channel, text, **kwargs):
+        sent.append(text)
+        return True
+
+    async def fake_remember(channel_id, line):
+        return None
+
+    async def fake_save(channel_id):
+        return None
+
+    old = (proactive_module.decide_moment, proactive_module.write_line,
+           proactive_module._same_remark, proactive_module.gather,
+           proactive_module.remember_said, proactive_module.save_state,
+           discord_utils.send_long)
+    (proactive_module.decide_moment, proactive_module.write_line,
+     proactive_module._same_remark, proactive_module.gather,
+     proactive_module.remember_said, proactive_module.save_state,
+     discord_utils.send_long) = (fake_decide, fake_write, fake_same_remark,
+                                 fake_gather, fake_remember, fake_save,
+                                 fake_send)
+    try:
+        line = await proactive_module.speak_once(
+            channel_id=ROOM, channel=object(), bot=object(),
+            bot_name="Lain", roster=[], lines=[("Jade", "its learning")],
+            people="Jade", channel_name="model", now=1700000000.0)
+    finally:
+        (proactive_module.decide_moment, proactive_module.write_line,
+         proactive_module._same_remark, proactive_module.gather,
+         proactive_module.remember_said, proactive_module.save_state,
+         discord_utils.send_long) = old
+
+    check("the decision was asked twice", len(decided), 2)
+    check_true("the second one was shown the line to avoid",
+               decided[1].get("avoid") == first)
+    check_true("and the subject she had used",
+               "text learning" in decided[1].get("subjects", []))
+    check("the line was written twice", len(written), 2)
+    check_true("the second one was told what to avoid",
+               written[1].get("avoid") == first)
+    check("and was given something else to talk about",
+          written[1].get("target"), "the deadline for the project")
+    check("the second line is the one that was sent", sent, [second])
+    check("and it is what came back", line, second)
+
+    # And when the second line is the same remark too, nothing is sent.
+    written.clear()
+    checks.clear()
+    sent.clear()
+    decided.clear()
+
+    async def fake_same_always(line, said_before, bot_name="Lain"):
+        checks.append(line)
+        return "the deadline for the project"
+
+    old = (proactive_module.decide_moment, proactive_module.write_line,
+           proactive_module._same_remark, discord_utils.send_long)
+    (proactive_module.decide_moment, proactive_module.write_line,
+     proactive_module._same_remark,
+     discord_utils.send_long) = (fake_decide, fake_write, fake_same_always,
+                                 fake_send)
+    try:
+        line = await proactive_module.speak_once(
+            channel_id=ROOM, channel=object(), bot=object(),
+            bot_name="Lain", roster=[], lines=[("Jade", "its learning")],
+            people="Jade", channel_name="model", now=1700000000.0)
+    finally:
+        (proactive_module.decide_moment, proactive_module.write_line,
+         proactive_module._same_remark,
+         discord_utils.send_long) = old
+
+    check("the check ran on both lines", len(checks), 2)
+    check("nothing was sent", sent, [])
+    check("and nothing came back", line, "")
+
+
 async def run_tests():
     await test_the_state_survives_a_restart()
     await test_there_is_no_cap_on_how_often_it_speaks()
@@ -486,6 +654,8 @@ async def run_tests():
     test_the_same_remark_is_caught()
     test_the_subject_is_what_the_line_was_about()
     test_the_language_of_the_room()
+    await test_the_same_point_is_caught_even_in_another_language()
+    await test_the_line_is_written_again_when_it_is_the_same_remark()
 
     print()
     print("=" * 70)

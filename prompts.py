@@ -798,7 +798,8 @@ def _target_words(text: str) -> set:
 
 
 def build_proactive_turn(*, bot_name: str = "Lain", news=None, found="",
-                          target: str = "", lines=(), limit: int = 10) -> str:
+                          target: str = "", lines=(), avoid: str = "",
+                          limit: int = 10) -> str:
     """What she knows and what the room looks like - and then her name.
 
     This is the shape Neuro-sama's prompt has: the character, then the
@@ -843,6 +844,20 @@ def build_proactive_turn(*, bot_name: str = "Lain", news=None, found="",
             f"The subject she has in mind: {target}\n"
             "- Her line is about this subject. She is not talking about "
             "something else she happens to know about.\n"
+        )
+
+    # The line she was about to say, and why she is not saying it. The
+    # filter that caught it can change the line rather than only throw
+    # it away - so she is told what she was going to say, and that the
+    # room has already heard that point.
+    if avoid:
+        parts.append(
+            f"She was about to say this: {avoid}\n"
+            "- Do not say that. It is the same point the room has already "
+            "heard, and she noticed too late.\n"
+            "- Not in other words, not in another language, not from another "
+            "angle. Say something else - a different observation about a "
+            "different thing.\n"
         )
 
     if found:
