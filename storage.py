@@ -208,8 +208,21 @@ async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
     bot had already answered.
 
     The rows are paged by id, because one select is capped at a thousand
-    rows and a busy room has more than that. The id order is the order
-    the rows were written in, which is the order they were said in.
+    rows and a busy room has more than that. The id order is how the
+    paging works - it is not the order the rows are given back in.
+
+    The catch-up fills the room in from Discord's own history: a message
+    that was said last Tuesday is written down on Wednesday, with its
+    own time put back on it. So a row's id says when it was written and
+    its created_at says when it was said, and those are not the same
+    order any more. Sorted by id, the room the model reads comes out in
+    the wrong order - the catch-up writes the middle of the room at the
+    end, and the model is asked "what does she mad about" out of a
+    conversation where the question comes before the thing it is about.
+
+    So the paging is by id and the answer is sorted by time, which is
+    the order the room happened in and the order the promise in the
+    name of this function says.
     """
     ids = [str(u) for u in (user_ids or []) if u is not None]
     if not ids:
@@ -248,6 +261,7 @@ async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
         try:
             batch = await asyncio.to_thread(_fetch)
         except Exception:
+            rows.sort(key=lambda row: str(row.get("created_at") or ""))
             return rows
 
         if not batch:
@@ -257,6 +271,10 @@ async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
         if len(batch) < page:
             break
 
+    # The order the rows were said in, not the order they were written
+    # down in. Two rows said in the same second keep the order they came
+    # back in, which is stable enough for a conversation.
+    rows.sort(key=lambda row: (str(row.get("created_at") or ""), row.get("id") or 0))
     return rows
 
 

@@ -177,10 +177,24 @@ async def test_the_room_is_read_whole():
 
     # The paging: the room has more rows than one select returns, so it
     # has to be paged by id. The rows come back oldest first.
+    #
+    # "Oldest first" means the order the messages were SAID in, not the
+    # order they were written down in. Those are different orders now:
+    # the catch-up fills the room in from Discord's own history, and a
+    # message that was said on Tuesday is written down on Wednesday with
+    # its own time put back on it. So the id and the timestamp disagree,
+    # and a room handed over in id order comes out with the answer
+    # before the question.
     rows = await db_get_history_all(["channel:1569657875368902666"])
     check_true("the room came back", len(rows) > 100)
-    ids = [row.get("id") for row in rows if row.get("id") is not None]
-    check("the rows are in order", ids, sorted(ids))
+    times = [str(row.get("created_at") or "") for row in rows]
+    check("the rows are in the order they were said",
+          times, sorted(times))
+    check("and nothing comes back out of order",
+          sum(1 for before, after in zip(rows, rows[1:])
+              if str(before.get("created_at") or "")
+              > str(after.get("created_at") or "")),
+          0)
 
     # And a scope that does not exist is not an error.
     check("an unknown scope is empty",

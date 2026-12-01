@@ -81,6 +81,7 @@ async def room_until(stamp):
 
 async def write_context(client, model, provider, rows):
     """The chat context: what the room is doing, written by its own model."""
+    rows = sanitize_history(strip_tool_rows(rows))
     messages = [{"role": "system", "content": CONTEXT_PROMPT}]
     for row in rows:
         who = row.get("name") or ("the bot" if row.get("role") == "assistant"
@@ -101,6 +102,11 @@ async def ask(client, model, provider, rows, question, speaker, decides, context
     system = build_system_prompt(
         {}, "", shared=True, speaker=ROSTER[0], roster=ROSTER,
         bot_name="Lain", bot_aliases=("lain2",))
+    # The room as the bot gives it: the tool machinery out, the
+    # near-identical answers cleaned. A probe that skips this sends the
+    # search results to the model as though they were conversation, and
+    # measures ten times the room.
+    rows = sanitize_history(strip_tool_rows(rows))
     messages = [{"role": "system", "content": system}]
     messages.extend(history_to_messages(rows, show_names=True))
     if context:

@@ -705,6 +705,45 @@ shown, which is not a room anybody wants to be in. The quick scanner is the
 reliable half of the decision, and it still decides until `MODEL_DECIDES` is
 switched on.
 
+### The order the room is read in
+
+The room is given to the model in the order the messages were **said**, and
+that is not the order they were **written down** in. The catch-up fills the
+room in from Discord's own history, and a message that was said on Tuesday is
+written down on Wednesday with its own time put back on it — so its id says
+when it was written and its timestamp says when it was said, and those
+disagree.
+
+The reader pages by id (a select is capped at a thousand rows) and then sorts
+by time, so the promise in its name — oldest first — is the order the room
+happened in. Measured on the live room: 27 places where the id order went
+backwards in time before this, and 0 after.
+
+### The chat context model, measured and not shipped
+
+Neuro-sama reads the chat with a model of its own and writes what is
+happening in it — who is talking to whom, what was just said, what is being
+asked — and puts that in front of the model that answers. The bot can do the
+same thing: `tests/live_context_model.py` writes the context and compares the
+answers with and without it, on the real room, at the moments the room
+complained about.
+
+Measured with the whole room in front of it (about **42,000 tokens**, which is
+what the room costs once the tool machinery is out and the near-identical
+answers are cleaned):
+
+| the moment | without the context | with the context |
+|---|---|---|
+| "what does she mad about" | she's sulking, and that is all | the same, plus the déjà vu and the waiting 10+ hours |
+| "Did u read all my message" | "yeah, i've read them. i'm here" | "no, i don't read every single message" — **worse** |
+| "whats that smirking" | the dictionary answer | the dictionary answer |
+
+Better on one, worse on one, unchanged on the third — for an extra 400-token
+call in front of every turn. It does not earn it, so it is a measurement
+harness and not a feature. The turns the room complained about are fixed by
+the room being whole, named, and in order; that is the part that was actually
+wrong.
+
 ## Commands
 
 | Command | Description |
