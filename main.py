@@ -1031,7 +1031,8 @@ SCHEDULE_HELP = (
     "the evening); `8pm` works too.\n"
     "Days: `daily`, `weekdays`, `weekends`, or a list (`mon,tue`).\n"
     "It goes to the person privately, unless you say `in #room`, and then "
-    "it is posted there with their tag.\n"
+    "it is posted there. Either way it carries their tag, so it is a "
+    "message to them and not just a line from me.\n"
     "`!schedule list` — what is set. `!schedule clear <id>` — remove one."
 )
 
@@ -1752,18 +1753,37 @@ async def _send_scheduled(schedule: dict) -> str:
 
     # Only the person the message is for may be pinged by it. The id has
     # to be an object with an ".id" - discord.py reads the attribute.
+    #
+    # The ping list is built from the schedule itself, not from the
+    # words of the message. Who a schedule is for is a fact: Damian
+    # wrote "to jade", and Discord knows who jade is. Reading the tag
+    # back out of the text to decide whether to ping her is guessing at
+    # something that is already known - and it guessed wrong often
+    # enough that the tag was stripped out of the message entirely and
+    # Jade got a line with nothing on it saying it was hers.
     allowed = discord.AllowedMentions(
         users=[discord.Object(id=int(to_id))] if to_id.isdigit() else [],
         roles=False, everyone=False, replied_user=False)
 
     where = schedule.get("where") or "dm"
 
+    # The tag, and whether it is already there. It goes on the front of
+    # the message unless the message starts with it already - putting it
+    # on twice is "<@id> <@id> hello".
+    tag = f"<@{to_id}>" if to_id.isdigit() else ""
+    already_tagged = message.lstrip().startswith(tag) if tag else False
+
     if where == "dm":
         try:
             user = bot.get_user(int(to_id))
             if user is None:
                 user = await bot.fetch_user(int(to_id))
-            await user.send(message, allowed_mentions=allowed)
+            # In a private message the tag is not a ping - they are the
+            # only person in the conversation - but it still says the
+            # message is theirs, and it is what the person sees at the
+            # top of a scheduled reminder.
+            body = message if already_tagged else f"{tag} {message}"
+            await user.send(body, allowed_mentions=allowed)
             await _remember_bot_message(to_id, message)
             return "sent privately"
         except discord.Forbidden:
@@ -1779,8 +1799,8 @@ async def _send_scheduled(schedule: dict) -> str:
         channel = bot.get_channel(int(set_in)) if set_in.isdigit() else None
         if channel is None:
             return "failed"
-        tag = f"<@{to_id}>"
-        await channel.send(f"{tag} {message}", allowed_mentions=allowed)
+        body = message if already_tagged else f"{tag} {message}"
+        await channel.send(body, allowed_mentions=allowed)
         await _remember_bot_message(channel_scope(str(channel.id)), message)
         return "posted in the room instead"
 
@@ -1789,8 +1809,8 @@ async def _send_scheduled(schedule: dict) -> str:
     channel = bot.get_channel(int(channel_id)) if channel_id.isdigit() else None
     if channel is None:
         return "failed"
-    tag = f"<@{to_id}>"
-    await channel.send(f"{tag} {message}", allowed_mentions=allowed)
+    body = message if already_tagged else f"{tag} {message}"
+    await channel.send(body, allowed_mentions=allowed)
     await _remember_bot_message(channel_scope(str(channel.id)), message)
     return "posted"
 

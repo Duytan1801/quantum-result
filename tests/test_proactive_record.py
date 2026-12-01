@@ -161,7 +161,9 @@ async def test_the_scheduled_message_is_recorded():
         main_module.db_add_message = old_add
 
     check("it went out privately", result, "sent privately")
-    check_true("and the message was sent", ("sent", "dinner at seven") in rows)
+    # The message carries the tag, so the person can see it is theirs.
+    check_true("and the message was sent",
+               ("sent", f"<@{FakeUser.id}> dinner at seven") in rows)
     check("it is in the person's own record",
           (str(FakeUser.id), "assistant", "dinner at seven") in rows, True)
 

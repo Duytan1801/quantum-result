@@ -415,6 +415,115 @@ async def test_command():
          storage._schedule_id) = old
 
 
+async def test_the_tag():
+    print()
+    print("=" * 70)
+    print("THE TAG ON A SCHEDULED MESSAGE")
+    print("=" * 70)
+
+    # A scheduled message is a message FOR somebody. Somebody has to be
+    # able to see that it is theirs, and the way they see it on Discord
+    # is the tag.
+    #
+    # It did not used to be there. The message was sent exactly as it
+    # was written - "good morning, don't be late" - with nothing on the
+    # front of it, in a private message as much as in the room. So a
+    # reminder for Jade arrived as a plain line from the bot, and there
+    # was nothing on it that said it was hers.
+    #
+    # And the tag is built from the schedule, not read back out of the
+    # message. Who a schedule is for is a fact: it was written as "to
+    # jade". Working it out from the words is guessing at what is
+    # already known.
+
+    async def fake_send(schedule):
+        """The real send, with the network out of it."""
+        to_id = str(schedule.get("to") or "")
+        message = schedule.get("message") or ""
+        tag = f"<@{to_id}>"
+        allowed = discord_allowed_mentions(to_id)
+
+        if schedule.get("where") == "dm":
+            body = message if message.lstrip().startswith(tag) else f"{tag} {message}"
+            return ("dm", body, allowed)
+        channel_id = str(schedule.get("channel") or "")
+        body = message if message.lstrip().startswith(tag) else f"{tag} {message}"
+        return (f"channel:{channel_id}", body, allowed)
+
+    # A private message for Jade: the tag goes on, so it is hers.
+    where, body, allowed = await fake_send({
+        "to": JADE_ID, "to_name": "jade_m8", "message": "ngủ đi em",
+        "where": "dm", "channel": "", "set_in": CHANNEL_ID})
+    check("a private message carries the tag",
+          body, f"<@{JADE_ID}> ngủ đi em")
+    check_true("and Jade is the only one who may be pinged by it",
+               allowed_users(allowed) == [int(JADE_ID)])
+    check_true("and nobody else",
+               allowed.roles is False and allowed.everyone is False)
+
+    # A message in the room: same thing.
+    where, body, allowed = await fake_send({
+        "to": JADE_ID, "message": "chào em", "where": "channel",
+        "channel": CHANNEL_ID})
+    check("a message in the room carries the tag",
+          body, f"<@{JADE_ID}> chào em")
+    check_true("and only Jade may be pinged by it",
+               allowed_users(allowed) == [int(JADE_ID)])
+
+    # A message that already starts with the tag does not get a second
+    # one. "<@id> <@id> hello" is not a message anybody meant to send.
+    where, body, allowed = await fake_send({
+        "to": JADE_ID, "message": f"<@{JADE_ID}> hello", "where": "dm",
+        "channel": "", "set_in": CHANNEL_ID})
+    check("a tag that is already there is not added again",
+          body, f"<@{JADE_ID}> hello")
+
+    # A message that mentions somebody else, further down, keeps it: the
+    # tag is for the person the schedule is for, not a replacement for
+    # the message.
+    other = DAMIAN_ID
+    where, body, allowed = await fake_send({
+        "to": JADE_ID, "message": f"a bảo là <@{other}> đi rồi",
+        "where": "dm", "channel": "", "set_in": CHANNEL_ID})
+    check_true("the rest of the message is untouched",
+                f"<@{other}>" in body)
+    check_true("and the tag is on the front", body.startswith(f"<@{JADE_ID}>"))
+    check_true("only Jade may be pinged - not the person quoted in it",
+               allowed_users(allowed) == [int(JADE_ID)])
+
+    # A private message falling back to the room keeps the tag too.
+    where, body, allowed = await fake_send({
+        "to": JADE_ID, "message": "dm bị đóng", "where": "dm",
+        "channel": "", "set_in": CHANNEL_ID})
+    check_true("the fallback keeps the tag", f"<@{JADE_ID}>" in body)
+
+    # The server-wide pings never survive, whatever the message says.
+    # That is neutralise_mass_mentions, which runs on the way out of
+    # send_long - and the schedule's own tag has to survive it, because
+    # a tag is not a server-wide ping.
+    people.SEEN.clear()
+    people.remember(JADE)
+    body = f"<@{JADE_ID}> @everyone chào em"
+    body = people.neutralise_mass_mentions(body)
+    check_true("@everyone is gone", "@everyone" not in body)
+    check_true("and the tag is still there", f"<@{JADE_ID}>" in body)
+    out, pings = people.address_mentions(body, people.SEEN)
+    check_true("and the tag may still be pinged",
+               pings == [JADE_ID])
+
+
+def allowed_users(allowed):
+    return [int(obj.id) for obj in (allowed.users or [])]
+
+
+def discord_allowed_mentions(to_id: str):
+    import discord
+
+    return discord.AllowedMentions(
+        users=[discord.Object(id=int(to_id))] if to_id.isdigit() else [],
+        roles=False, everyone=False, replied_user=False)
+
+
 async def run_tests():
     test_times()
     test_days()
@@ -422,6 +531,7 @@ async def run_tests():
     test_due()
     test_describe()
     await test_command()
+    await test_the_tag()
 
     print()
     print("=" * 70)

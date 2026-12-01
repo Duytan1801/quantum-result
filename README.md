@@ -759,6 +759,38 @@ Jobs use a larger step budget and token limit than an interactive reply, so
 they can dig much deeper. Quick questions, math, and simple lookups are
 answered directly without starting a job.
 
+### Scheduled messages
+
+Damian can set a message to go out at a time:
+
+```
+!schedule 8:00 daily to jade: chào em, ngủ đi
+!schedule 20:00 weekdays to jade: standup in #model
+!schedule list
+!schedule clear s123
+```
+
+Times are Vietnam's, written out (UTC+7, no DST) rather than read off the
+container, so a schedule does not shift by an hour when a service moves. A
+bare hour is a 24-hour one; `8pm` works too.
+
+The message goes privately to the person unless a room is named, and **it
+carries their tag either way** — in a room so the line is visibly theirs, in
+a DM so the top of a scheduled reminder is a message to them and not just a
+bare line from the bot.
+
+Who a schedule is for is a fact, not a guess: the command says "to jade", and
+the tag and the ping list are both built from that. The tag is not read back
+out of the message's own words to decide whether to ping her — that is
+guessing at something already known, and a private message used to go out
+with no tag on it at all.
+
+The server-wide pings never survive: only the person the schedule is for may
+be pinged by it, and a message that quotes somebody else's `@everyone` does
+not wake the room. A schedule fires once a day, and the mark that says it
+has gone out is kept in the database, so a restart inside the grace window
+does not send it twice.
+
 ## Files
 
 | File | Purpose |
