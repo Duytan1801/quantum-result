@@ -363,6 +363,47 @@ who is speaking. In a private chat the name is left off: the system prompt
 already says who the bot is talking to, and repeating it on every line of
 somebody's own history is noise.
 
+### The holes in the room's memory
+
+The names were only half the problem. The bigger one was that the room's
+record was not the room.
+
+The bot writes down every message it sees. But it does not *see* every
+message: when it is asleep, restarting or deploying, the room keeps talking
+and the bot is not there, and those messages were never written down at all.
+
+Measured on the live room on the 30th of November: the room had **806**
+messages from people inside the record's own window, and the record held
+**229** of them. **577 messages — 72% of what had been said — were in no
+scope at all.** And of the 283 rows that were there, not one carried the name
+of who said it.
+
+So the model was being asked to answer "what was she mad about" out of a room
+that was missing most of what had been said in it, and with every speaker
+anonymous. No amount of prompt work fixes that.
+
+The record is now filled in from Discord's own history of the channel:
+
+- a message that is in the record but has no name gets the name of the person
+  who said it, and is moved back to the moment it was said — the bot wrote
+  some rows down twenty minutes late, because it was busy;
+- a message that is not in the record at all is added, with its name and time;
+- a message that is in the record twice — the room used to keep both the raw
+  message and the same message with the bot's mention taken out of it — is kept
+  once.
+
+That is `catchup.py`, and it runs when the bot comes online and again every
+five minutes, so a hole left by a deploy is closed in minutes rather than for
+ever. The room now holds **1,140** messages from people, all but four of them
+named, and every name was checked against Discord's own record: **1,047
+checked, none wrong**.
+
+The difference it makes is visible in one answer. Asked "lain, what does she
+mad about", with the names the model says she has been sulking and waiting
+around ten hours for the admin, but that she said it was about something else,
+so it will not guess. Without the names it says she just went to sleep —
+because in a room of 1,065 anonymous messages, "she" is nobody.
+
 ### Who the message is for
 
 Discord knows exactly who a message is for, and the bot was making the model
@@ -386,17 +427,22 @@ it is exact, and the model decides only what Discord cannot place.
 
 `FULL_HISTORY=1` gives the model the room as it was, not a window of it: the
 beginning of the room is visible, and so are the people in the part of it the
-bot had already answered. Measured on the live room, the record is 1,598 rows,
+bot had already answered. Measured on the live room, the record is 2,525 rows,
 and after the tool rows are taken out and the near-identical answers are
-cleaned it is about **29,000 tokens** — which fits, and which matters more than
+cleaned it is about **37,000 tokens** — which fits, and which matters more than
 the number suggests.
 
-The reason is a complaint. On the 30th of November Jade asked "lain, what does
-she mad about", and the bot went and searched the web for it. The answer was
-`https://pointerpointer.com/`, which Jade had posted **six hours earlier, 87%
-of the way into the room** — far outside the old 300-row window, which covers
-the last twelfth of it. The whole room fits in the context, so the answer is
-simply there to be read.
+The reason is a complaint. On the 30th of November, at 00:55, Damian asked
+"lain, what does she mad about", and the bot went and searched the web for it.
+The answer was `https://pointerpointer.com/`, which Jade had posted **six
+hours earlier** — a bare link, 35% of the way into the room, where the old
+300-row window could not see it. The whole room fits in the context, so the
+answer is simply there to be read.
+
+That was only half of it. Without the names, "she" was nobody: the model
+could not tell that the person being asked about was the person who had
+posted the link. The room's memory had to be whole before the room could be
+read — see [the holes in the room's memory](#the-holes-in-the-rooms-memory).
 
 `MODEL_DECIDES=1` lets the answering model decide whether the bot speaks. It
 is given the whole room, and it can answer with `NO_REPLY` and say nothing.

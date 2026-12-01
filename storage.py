@@ -643,6 +643,103 @@ async def db_add_message(user_id, role, content, tool_calls=None, tool_call_id=N
     await asyncio.to_thread(_insert)
 
 
+async def db_add_message_at(user_id, role, content, tool_calls=None,
+                            tool_call_id=None, name=None, created_at=None):
+    """Append one row to the conversation history, at a given moment.
+
+    A message that is written down after the fact - one the bot missed
+    while it was away, and is now putting back from Discord's own history
+    of the room - belongs at the time it was said, not at the time it was
+    put back. Otherwise the room's record reads as though a conversation
+    that happened over three days happened in one burst, and the model
+    cannot tell what was said just now from what was said last week.
+    """
+    content = content or ""
+
+    def _insert():
+        payload = {
+            "user_id": str(user_id),
+            "role": role,
+            "content": content,
+        }
+        if tool_calls is not None:
+            payload["tool_calls"] = tool_calls
+        if tool_call_id is not None:
+            payload["tool_call_id"] = tool_call_id
+        if name is not None:
+            payload["name"] = name
+        if created_at is not None:
+            payload["created_at"] = created_at
+        try:
+            supabase.table("conversation_history").insert(payload).execute()
+        except Exception as e:
+            if "42703" in str(e) or "column" in str(e).lower():
+                fallback_payload = {
+                    "user_id": str(user_id),
+                    "role": role,
+                    "content": content,
+                }
+                if created_at is not None:
+                    fallback_payload["created_at"] = created_at
+                supabase.table("conversation_history").insert(
+                    fallback_payload).execute()
+            else:
+                raise
+    await asyncio.to_thread(_insert)
+
+
+async def db_patch_message(row_id, **fields):
+    """Change some fields of one row that is already there.
+
+    Used to repair a row: to put the speaker's name on a message whose
+    name was thrown away, and to move it back to the moment it was said.
+    """
+    if not fields:
+        return
+
+    # The database takes a moment as text, not as a number: a bare float
+    # is read as seconds since the year 2000 and lands in the wrong
+    # century, or nowhere at all.
+    stamp = fields.get("created_at")
+    if isinstance(stamp, (int, float)):
+        from datetime import datetime, timezone
+
+        fields["created_at"] = datetime.fromtimestamp(
+            float(stamp), tz=timezone.utc).isoformat()
+
+    def _patch():
+        try:
+            supabase.table("conversation_history").update(fields).eq(
+                "id", int(row_id)).execute()
+        except Exception as e:
+            if "42703" in str(e) or "column" in str(e).lower():
+                allowed = {k: v for k, v in fields.items() if k != "name"}
+                if allowed:
+                    supabase.table("conversation_history").update(allowed).eq(
+                        "id", int(row_id)).execute()
+            else:
+                raise
+    await asyncio.to_thread(_patch)
+
+
+async def db_delete_messages(row_ids):
+    """Remove rows from the conversation history by id.
+
+    Used to clear out a message that is written down twice - the room's
+    record used to keep both the raw message and the same message with
+    the bot's mention taken out of it, and a room with every message in
+    it twice is a room the model reads as if everybody said everything
+    twice.
+    """
+    ids = [int(i) for i in (row_ids or []) if str(i).isdigit()]
+    if not ids:
+        return
+
+    def _delete():
+        supabase.table("conversation_history").delete().in_("id", ids).execute()
+    await asyncio.to_thread(_delete)
+
+
 async def db_set_fact(user_id, key, value):
     """Store (or overwrite) one remembered fact."""
     def _upsert():

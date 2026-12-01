@@ -381,6 +381,12 @@ async def _recent_messages(channel, limit: int = 8,
 STORED_MESSAGES: dict[str, float] = {}
 STORED_MESSAGES_MAX = 5000
 
+# How often the room's record is filled in from Discord's own history.
+# The tick runs every minute, and every fifth one does it: a hole left
+# by a deploy is closed in about five minutes rather than for ever.
+CATCH_UP_TICK = 0
+CATCH_UP_EVERY_TICKS = 5
+
 
 def _record_scope(channel_id: str, user_id: str) -> str:
     """Where a message in this room belongs.
@@ -392,6 +398,65 @@ def _record_scope(channel_id: str, user_id: str) -> str:
     if is_detached(channel_id) or TRACKER.is_shared(channel_id):
         return channel_scope(channel_id)
     return str(user_id)
+
+
+async def _catch_up_rooms(limit: int = 300) -> None:
+    """Fill the holes in the rooms' records, from Discord's own history.
+
+    The bot writes down every message it sees. But it does not see every
+    message: when it is asleep, restarting or deploying, the room keeps
+    talking and the bot is not there, and those messages were never
+    written down at all.
+
+    Measured on the live room on the 30th of November: the room had 806
+    messages from people inside the record's own window, and the record
+    held 229 of them. 577 messages - 72% of what had been said - were in
+    no scope at all, and not one of the 283 rows that were there carried
+    the name of who said it. The model was asked to answer "what was she
+    mad about" out of a room that was missing most of what had been said
+    in it, and with every speaker anonymous.
+
+    So the room's record is filled in from Discord's own history of the
+    channel: the messages that are missing are added with the name of
+    the person who said them, the ones that are there but nameless are
+    repaired, and the ones that are there twice are kept once.
+
+    This runs when the bot comes online and again every few minutes, so
+    a hole left by a deploy is closed in minutes rather than for ever.
+    """
+    try:
+        from storage import db_list_chat_channels
+
+        channels = await db_list_chat_channels()
+    except Exception as exc:
+        print(f"catch-up: could not read the chat channels: {exc}")
+        return
+
+    for channel_id in channels:
+        if is_detached(channel_id):
+            continue
+        try:
+            channel = bot.get_channel(int(channel_id))
+            if channel is None:
+                channel = await bot.fetch_channel(int(channel_id))
+        except Exception as exc:
+            print(f"catch-up: could not open {channel_id}: {exc}")
+            continue
+        if channel is None:
+            continue
+        try:
+            from catchup import catch_up_room
+
+            report = await catch_up_room(channel, channel_scope(channel_id),
+                                         limit=limit)
+        except Exception as exc:
+            print(f"catch-up: failed in {channel_id}: {exc}")
+            continue
+        if report.get("added") or report.get("repaired") or report.get("removed"):
+            print(f"catch-up in {channel_id}: {report.get('added', 0)} messages "
+                  f"added, {report.get('repaired', 0)} repaired, "
+                  f"{report.get('removed', 0)} duplicates removed"
+                  + (f" ({report['error']})" if report.get("error") else ""))
 
 
 async def _store_room_message(message, channel_id: str) -> None:
@@ -1487,6 +1552,23 @@ async def _tick_once():
 
     now = time.time()
 
+    # Every few minutes, the room's record is filled in from Discord's
+    # own history of the channel.
+    #
+    # The bot writes down every message it sees, and it does not see
+    # every message: a deploy, a restart or a dropped connection leaves
+    # a hole, and the model is then asked to answer questions about a
+    # room that is missing what was said in it. The hole is closed from
+    # Discord's side, which is the side that has the truth.
+    global CATCH_UP_TICK
+    CATCH_UP_TICK += 1
+    if CATCH_UP_TICK >= CATCH_UP_EVERY_TICKS:
+        CATCH_UP_TICK = 0
+        try:
+            await _catch_up_rooms()
+        except Exception as exc:
+            print(f"catch-up: failed: {exc}")
+
     try:
         channels = await db_list_chat_channels()
     except Exception as exc:
@@ -1881,6 +1963,22 @@ async def on_ready():
     except Exception as exc:
         READY["error"] = f"the tick did not start: {exc}"
         traceback.print_exc()
+
+    # Fill in the holes in the rooms' records.
+    #
+    # The bot writes down every message it sees, and it does not see
+    # every message: while it was asleep, restarting or deploying, the
+    # room kept talking and those messages were never written down. The
+    # record is filled in from Discord's own history of the channel, so
+    # the model is not asked to answer questions about a room that is
+    # missing what was said in it.
+    #
+    # This is in the background: the room must not wait for it before
+    # the bot can talk.
+    try:
+        asyncio.create_task(_catch_up_rooms(limit=500))
+    except Exception as exc:
+        print(f"catch-up: could not be started: {exc}")
 
     # The schedule tick is a separate job from the proactive one: that
     # one looks for a moment to speak, and this one sends a message

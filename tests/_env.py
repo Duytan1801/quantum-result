@@ -88,5 +88,23 @@ def isolate_proactive_state() -> None:
     storage._proactive_state_isolated = True
 
 
+def isolate_room_record() -> None:
+    """Keep the tests away from the live rooms' records.
+
+    The catch-up fills a room's record in from Discord's own history of
+    the channel, and it writes to the live database when it does it. A
+    test that reached it would rewrite the room's own memory - putting
+    messages back that the room has moved on from, and taking the names
+    off rows the live bot has just written.
+
+    So the plan can still be made and printed - which is what a test
+    wants to look at - and nothing is written.
+    """
+    import catchup
+
+    catchup.ALLOW_WRITES = False
+
+
 load_dotenv()
 isolate_proactive_state()
+isolate_room_record()
