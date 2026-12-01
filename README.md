@@ -394,9 +394,13 @@ The record is now filled in from Discord's own history of the channel:
 
 That is `catchup.py`, and it runs when the bot comes online and again every
 five minutes, so a hole left by a deploy is closed in minutes rather than for
-ever. The room now holds **1,140** messages from people, all but four of them
+ever. The room now holds **1,150** messages from people, all but four of them
 named, and every name was checked against Discord's own record: **1,047
 checked, none wrong**.
+
+The check on the live bot, after the change went out: of the messages said in
+the room in the last 48 hours, **145 out of 145 were in the record, under the
+right name** — none missing, none misnamed.
 
 The difference it makes is visible in one answer. Asked "lain, what does she
 mad about", with the names the model says she has been sulking and waiting
@@ -422,6 +426,34 @@ a reply to somebody else, it still answered half of them — it read the fact
 and answered anyway ("the last message was for jade_m8, not you — so i
 shouldn't answer. but since you..."). So the fact decides in the code, where
 it is exact, and the model decides only what Discord cannot place.
+
+### Every reply to the bot is answered
+
+Discord also knows the other direction, and that fact was not being trusted
+enough. A message that replies to one of the bot's own messages, or mentions
+the bot, is a message for the bot — exactly, with no judgement in it. But the
+cheap scanner and the gate both had the last word afterwards, so a reply that
+said nothing question-shaped could be filed as a remark in passing and
+dropped.
+
+Measured on the real room: **91 messages replied to one of the bot's own
+messages, and 66 of them said nothing question-shaped** — "Ur creator", "Ur
+so crine son", "Adu ngọt thế", "Ỏ ừ 🫰😛 ghê thía". Every one of those 66
+could go unanswered. Somebody replying to the bot is the clearest there is
+that they are talking to it; a scanner's opinion does not outrank that.
+
+So now the rule is in two places, and they agree:
+
+- the code never silences a reply to the bot — not the scanner, and not the
+  gate. The gate still keeps the laughs out of everything *else* in the room;
+- the answering model is not asked whether to speak either. It is told to
+  answer, and if it writes `NO_REPLY` anyway, it has not read the one fact
+  that was certain — so it is asked again, and that time there is nothing to
+  refuse.
+
+The other half is unchanged, which was the point of measuring it: a message
+that is for the other person still stays silent, and a remark in passing that
+is not a reply to the bot still goes nowhere.
 
 ### The whole room, and who decides
 

@@ -45,7 +45,7 @@ def check_true(label, cond):
 
 
 CHANNEL_ID = "1569657875368902666"
-BOT_ID = "bot-id"
+BOT_ID = "1569644550899630112"
 
 ROSTER = [{"id": "1", "name": "Lain", "plain": "Lain"},
           {"id": "2", "name": "𝐣𝐚𝐝𝐞_𝐦𝟖", "plain": "jade_m8"}]
@@ -339,6 +339,81 @@ async def main_probe():
     await main.on_message(message)
     check("the agent was called", len(AGENT_CALLS), 1)
     check("the aside shape reached the agent", AGENT_CALLS[0].get("shape"), "aside")
+
+    print()
+    print("=" * 70)
+    print("A MESSAGE THAT REPLIES TO THE BOT")
+    print("=" * 70)
+
+    # Somebody replying to one of the bot's own messages is the clearest
+    # there is that they are talking to it. Discord says so exactly. So
+    # the answer is the same every time: it is answered.
+    #
+    # It did not used to be. The cheap scanner and the gate both had the
+    # last word after Discord had already settled the question, so a
+    # reply that said nothing question-shaped - "ok", "yes", "thanks" -
+    # was read as a remark in passing and dropped, and a reply to the
+    # bot went unanswered.
+    VERDICTS["ok"] = presence.Decision(
+        False, "not for the bot", shape="aside", from_classifier=True)
+    AGENT_CALLS.clear()
+    bot_message = FakeMessage("here is the answer", FakeBotUser(),
+                              mid="the-bot-said-this")
+    reply = FakeMessage("ok", JADE)
+    reply.referenced_message = bot_message
+    await main.on_message(reply)
+    check("a reply to the bot is answered even when it says nothing "
+          "question-shaped", len(AGENT_CALLS), 1)
+    check("and the reply was sent", len(reply.channel.sent), 1)
+
+    # A face, a laugh, a single letter - nothing question-shaped about any
+    # of them, and all of them answers when they reply to the bot.
+    for text in (":)))", "yes", "thanks!", "k", "lol"):
+        AGENT_CALLS.clear()
+        reply = FakeMessage(text, JADE)
+        reply.referenced_message = bot_message
+        sent_before = len(reply.channel.sent)
+        await main.on_message(reply)
+        check(f"{text!r} replying to the bot is answered",
+              len(AGENT_CALLS), 1)
+        check(f"and {text!r} sent its reply",
+              len(reply.channel.sent), sent_before + 1)
+
+    # A mention of the bot is the same thing. So is a reply to it by
+    # somebody else - the fact is about the structure, not the person.
+    AGENT_CALLS.clear()
+    reply = FakeMessage("ok", DAMIAN)
+    reply.referenced_message = bot_message
+    await main.on_message(reply)
+    check("a reply to the bot from the other person is answered too",
+          len(AGENT_CALLS), 1)
+
+    # And the model that decides is not asked either: it is told to
+    # answer, because Discord has already decided for it.
+    AGENT_CALLS.clear()
+    main.MODEL_DECIDES = True
+    try:
+        reply = FakeMessage("ok", JADE)
+        reply.referenced_message = bot_message
+        await main.on_message(reply)
+    finally:
+        main.MODEL_DECIDES = False
+    check("the model is not asked whether to answer a reply to the bot",
+          AGENT_CALLS[0].get("decides") if AGENT_CALLS else None, False)
+    check("it is answered all the same", len(AGENT_CALLS), 1)
+
+    # A message that is NOT a reply to the bot stays quiet when the
+    # scanner says it is not for the bot. That is the other half, and it
+    # must not have been broken by this.
+    VERDICTS["conversation between the two of them"] = presence.Decision(
+        False, "not for the bot", shape="aside", from_classifier=True)
+    main.MODEL_DECIDES = False
+    AGENT_CALLS.clear()
+    message = FakeMessage("conversation between the two of them", JADE)
+    await main.on_message(message)
+    check("a message that is not a reply to the bot is still left alone",
+          len(AGENT_CALLS), 0)
+    check("and nothing was said", len(message.channel.sent), 0)
 
 
 asyncio.run(main_probe())

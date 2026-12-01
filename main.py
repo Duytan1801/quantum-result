@@ -2284,6 +2284,21 @@ async def on_message(message):
                       f"somebody else ({fact})")
                 return
 
+            # A message that replies to one of the bot's own messages, or
+            # mentions the bot, is a message for the bot. Discord says so
+            # exactly, and the answer is the same every time: it is
+            # answered.
+            #
+            # It used not to be. The cheap scanner and the gate both had
+            # the last word after Discord had already settled the
+            # question, so a reply that said nothing question-shaped -
+            # "ok", "yes", "thanks", a face - could be filed as a remark
+            # and dropped, and a reply to the bot went unanswered.
+            # Somebody replying to the bot is the clearest there is that
+            # they are talking to it; the scanner's opinion does not
+            # outrank that.
+            for_me = fact in ("you", "you mentioned")
+
             # Is the model the one deciding whether it speaks?
             #
             # Only for the messages Discord cannot place and the cheap
@@ -2305,12 +2320,14 @@ async def on_message(message):
             # labels; the deciding model was 12 out of 15, and it was the
             # one talking itself out of answering messages meant for the
             # bot. So the model is asked, not obeyed.
+            #
+            # A reply to the bot is not asked either. It is told to answer.
             model_decides = False
             if (_model_decides(chat_on) and not decision.reply
-                    and question_shaped(content)):
+                    and not for_me and question_shaped(content)):
                 model_decides = True
 
-            if not decision.reply and not model_decides:
+            if not decision.reply and not model_decides and not for_me:
                 # The quick scanner says this message is not for the bot,
                 # and the model is not the one deciding. It still goes in
                 # the room's record: the model sees the whole room.
@@ -2385,6 +2402,13 @@ async def on_message(message):
             _remember_bot_messages(channel_id, sent)
             await attach_images(message, result.get("files") or [])
 
+    # A message that replies to one of the bot's own messages, or mentions
+    # the bot, is a message for the bot. Discord says so exactly, and the
+    # answer is the same every time: it is answered. It has to be known
+    # here as well as inside the turn, because the last word on whether
+    # to stay silent is spoken in this function too.
+    for_me = _reply_fact(message) in ("you", "you mentioned")
+
     decision = await _decide()
     if decision.wait:
         # The message is not finished. Wait a moment to see whether the
@@ -2416,7 +2440,7 @@ async def on_message(message):
                 print(f"still waiting in {channel_id}: the message looks unfinished")
                 await _store_room_message(message, channel_id)
                 return
-            if decision.reply or _model_decides(chat_on):
+            if decision.reply or _model_decides(chat_on) or for_me:
                 await _answer(decision, final=True)
             else:
                 await _store_room_message(message, channel_id)
@@ -2426,7 +2450,7 @@ async def on_message(message):
         print(f"waiting in {channel_id}: the message looks unfinished")
         return
 
-    if not decision.reply and not _model_decides(chat_on):
+    if not decision.reply and not _model_decides(chat_on) and not for_me:
         await _store_room_message(message, channel_id)
         print(f"staying quiet in {channel_id}: {decision.reason}")
         return

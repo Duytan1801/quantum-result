@@ -887,7 +887,8 @@ async def _summarise_at_limit(messages: list, max_tokens: int) -> str:
 async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGENT_STEPS,
                          tools=None, persist=True, on_step=None, max_tokens=8192,
                          thinking: bool = True, require_tool: bool = False,
-                         speaker_id: str = "", preferred_model: str = ""):
+                         speaker_id: str = "", preferred_model: str = "",
+                         reply_to_me: bool = False):
     """Run the agent tool-calling loop until the model produces a final answer.
 
     `max_tokens` is the allowance for each step. The reasoning and the
@@ -1473,6 +1474,36 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
     # This is checked before the repeat check and before the guard: a
     # refusal to speak is not an answer, and asking for a different one
     # would make it speak.
+    #
+    # Unless Discord says it IS for it. A reply to one of the bot's own
+    # messages, or a mention of the bot, is a message for the bot - Discord
+    # knows that exactly. When the model refuses one of those it has not
+    # read the room; it has ignored the one fact that was certain, and the
+    # refusal is not obeyed. It is asked again, told the answer is wanted,
+    # and this time there is nothing to refuse.
+    if is_silence(final_answer) and reply_to_me:
+        logger.info("the model refused a message that is a reply to it - "
+                    "asking again")
+        for _name, client, model in provider_chain():
+            try:
+                content = await modelcall.complete(
+                    client, model, base_messages + [{
+                        "role": "user",
+                        "content": (
+                            "That message is a reply to one of your own "
+                            "messages, so it is a message for you. Answer it "
+                            "now. Do not write NO_REPLY - there is nothing "
+                            "to refuse. Say whatever is true and useful."
+                        ),
+                    }],
+                    provider=_name, temperature=0.7, max_tokens=max_tokens)
+                if content and not is_silence(content):
+                    final_answer = content
+                    break
+            except Exception as exc:
+                print(f"could not get an answer to a reply to the bot: {exc}")
+                continue
+
     if is_silence(final_answer):
         logger.info("the model decided this message was not for it")
         return {
@@ -1856,6 +1887,13 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
     require_tool = (shape == "deep" or needs_fresh_data(user_message)) \
         and not digest_covers
 
+    # Is this message one Discord says is for the bot? Discord knows it
+    # exactly - a reply to one of the bot's own messages, or a mention of
+    # it - and the agent loop needs that fact: when a message is that
+    # plainly for the bot, a refusal to speak is not the model's call to
+    # make, and the loop is asked once more instead of obeying it.
+    reply_to_me = reply in ("you", "you mentioned")
+
     try:
         result = await run_agent_loop(
             messages,
@@ -1866,6 +1904,7 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
             require_tool=require_tool,
             speaker_id=str((speaker or {}).get("id") or ""),
             preferred_model=preferred_model,
+            reply_to_me=reply_to_me,
         )
     finally:
         written_files.reset(token)
