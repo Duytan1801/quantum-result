@@ -812,6 +812,80 @@ def test_the_deciding_model_is_asked_about_the_right_messages():
                "single word NO_REPLY" in note)
 
 
+def test_a_kinship_term_settles_who_the_message_is_for():
+    print()
+    print("=" * 70)
+    print("A KINSHIP TERM SETTLES WHO THE MESSAGE IS FOR")
+    print("=" * 70)
+
+    import presence
+    from config import KINSHIP_TERMS
+    from people import kinship_address
+
+    roster = [{"id": "909453181916938301", "name": "jade_m8", "plain": "jade_m8"},
+              {"id": "1499211380052721684", "name": "Lain", "plain": "Lain"}]
+    jade = "909453181916938301"
+    damian = "1499211380052721684"
+    bot = "1569644550899630112"
+
+    # 'A tên j' is "what is your name, A" - Jade asking Damian, and
+    # nothing at all to do with the bot. It was answered, because the
+    # room has two people called Lain and the scanner read the person's
+    # lines as the bot talking. Now the room's own kinship terms settle
+    # it, in code, before a model is asked.
+    who = kinship_address("A tên j", roster, KINSHIP_TERMS,
+                          ("lain", "lain2"), bot, jade)
+    check("a message that opens with a person's kinship word is theirs",
+          who, (damian, "Lain"))
+
+    # The other person's term, said by them.
+    who = kinship_address("E ơi ngủ đi", roster, KINSHIP_TERMS,
+                          ("lain", "lain2"), bot, damian)
+    check("and the short spelling counts as much as the term",
+          who, (jade, "jade_m8"))
+
+    # "em" is the word for Jade and the word Jade calls herself. A
+    # message that opens with a word belonging to whoever just spoke is
+    # a pronoun, not an address - measured, the rule fired on one of
+    # these and settled a message that had to be answered.
+    for text in ("E k quantam thk kia nx", "E oi e gui anh 0:00s",
+                 "e noi di em", "E dang bat nhac loa ngoai"):
+        check_true(f"{text[:28]!r} is her talking about herself",
+                   not kinship_address(text, roster, KINSHIP_TERMS,
+                                       ("lain", "lain2"), bot, jade)[0])
+
+    # A message that names the bot is left to the scanner: "a ơi lain
+    # trả lời đi" opens with a person and is about the bot.
+    check_true("a message that also names the bot is left to the scanner",
+               not kinship_address("a ơi lain trả lời đi", roster,
+                                   KINSHIP_TERMS, ("lain", "lain2"), bot,
+                                   jade)[0])
+
+    # What it says nothing about.
+    for text in ("Whats hochiminh city temperature", "Plot me a random walk",
+                 "tell me pls", "Did u read all your message",
+                 "lain, what does she mad about", "whats that smirking",
+                 "Search again pls", "Lain", ":)))???"):
+        check_true(f"{text[:32]!r} is not settled by this",
+                   not kinship_address(text, roster, KINSHIP_TERMS,
+                                       ("lain", "lain2"), bot, jade)[0])
+
+    # A word that merely starts with a kinship letter is not one.
+    check_true("a partial word is not a term",
+               not kinship_address("ainm ờ", roster, KINSHIP_TERMS,
+                                   ("lain", "lain2"), bot, jade)[0])
+
+    # A room with no terms says nothing.
+    check("no terms, no verdict",
+          kinship_address("A tên j", [{"id": jade, "plain": "jade_m8"}],
+                          {}, ("lain", "lain2"), bot, jade), ("", ""))
+
+    # And the bot's own id is never the person addressed.
+    check_true("the bot is not one of the people addressed",
+               not kinship_address("A tên j", roster, KINSHIP_TERMS,
+                                   ("lain", "lain2"), jade, damian)[0])
+
+
 async def run_tests():
     await test_the_state_survives_a_restart()
     await test_there_is_no_cap_on_how_often_it_speaks()
@@ -829,6 +903,7 @@ async def run_tests():
     test_the_deciding_model_is_told_who_the_message_is_for()
     test_the_gate_in_front_of_the_deciding_model()
     test_the_deciding_model_is_asked_about_the_right_messages()
+    test_a_kinship_term_settles_who_the_message_is_for()
 
     print()
     print("=" * 70)

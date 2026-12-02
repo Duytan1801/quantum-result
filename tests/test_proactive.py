@@ -233,6 +233,52 @@ async def main():
 
     print()
     print("=" * 70)
+    print("WHERE THE LINE CAME FROM")
+    print("=" * 70)
+
+    # A line built on the news alone has nothing before it in the room
+    # that mentions it, and nothing was looked up - so it read as a
+    # thought out of nowhere. The room could not tell what it had been
+    # reading. The turn now asks her to name the item, briefly, so the
+    # line is traceable to something.
+    turn = build_proactive_turn(
+        bot_name="Lain", target="Netflix licence fee",
+        news=[{"headline": "Netflix licence fee",
+               "detail": "UK users will pay more",
+               "body": "the BBC will charge a fee"}],
+        lines=[("jade_m8", "e met qua")])
+    check_true("the turn names the news she has been reading",
+               "Lain knows these things" in turn)
+    check_true("and it asks her to say which one the line came out of",
+               "say which one" in turn)
+    check_true("it says why - so the room can see what she has read",
+               "so the room can see what she has been reading" in turn)
+    check_true("it is a clause, not a summary",
+               "Not the headline read out" in turn)
+
+    # And the same when something was looked up for her: the old rule
+    # told her not to say she had looked it up, which is exactly what
+    # made the line untraceable.
+    turn = build_proactive_turn(
+        bot_name="Lain", target="the pointer pointer site",
+        found="Pointer Pointer is a 2012 art piece by Studio Moniker",
+        lines=[("jade_m8", "whats the problem")])
+    check_true("the turn says what she read",
+               "What she read just now" in turn)
+    check_true("and it asks her to name it briefly",
+               "Name what she read, briefly" in turn)
+    check_true("in her own words, so the room can see",
+               "should be able to see what the line came out of" in turn)
+    check_true("and it is one clause, not the page read back",
+               "not a summary and not a link" in turn)
+
+    # The old rule not to mention the lookup is still there - it is the
+    # *thing* she names, not the act of looking it up.
+    check_true("she is still not told to announce a search",
+               "do not say that she looked it up" in turn)
+
+    print()
+    print("=" * 70)
     print("THE ANSWER DECISION")
     print("=" * 70)
 

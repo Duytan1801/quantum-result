@@ -60,8 +60,8 @@ import time
 from dataclasses import dataclass
 
 import modelcall
-from people import (addresses_bot, mentioned, name_collisions, names_in,
-                    replies_to_bot)
+from people import (addresses_bot, kinship_address, mentioned,
+                    name_collisions, names_in, replies_to_bot)
 
 # The classifier's answer is cached by message id: the same message is
 # looked at twice - once before the channel lock and once after it - and
@@ -733,6 +733,32 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
     # are other words around it.
     if addresses_bot(text, bot_names, exclude=collisions) and not reply_to:
         return Decision(True, "named in the message")
+
+    # Somebody else in the room, addressed by kinship word.
+    #
+    # "A tên j" is "what is your name, A" - a question to Damian, and
+    # nothing at all to do with the bot. It was answered, because the
+    # scanner could not tell the two people called Lain apart: it reads
+    # its roster line as "jade_m8, Lain", it sees the bot is also called
+    # Lain, and a line prefixed "Lain:" reads as the bot talking.
+    #
+    # The room's own kinship terms are in the configuration, keyed by
+    # Discord id, so this is exact, free, and does not have to guess. It
+    # is deterministic where the scanner is not: the same words give
+    # the same answer every time, and it does not drift.
+    try:
+        from config import KINSHIP_TERMS
+    except Exception:
+        KINSHIP_TERMS = {}
+    kin_id, kin_name = kinship_address(
+        text, roster, terms=KINSHIP_TERMS, bot_names=bot_names,
+        bot_user_id=bot_user_id,
+        author_id=str(getattr(author, "id", "") or ""))
+    if kin_id:
+        return Decision(False,
+                        f"addressed to {kin_name} by kinship term, not "
+                        f"to the bot",
+                        shape="aside")
 
     # Nothing structural. Let the model read the room.
     hits = names_in(text, bot_names)

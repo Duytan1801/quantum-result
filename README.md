@@ -469,8 +469,8 @@ are both called Lain.** The bot's Discord name is `lain2`, it answers to
 of the last few messages shows `Lain:` for the person — which reads as the
 bot, because the bot is called Lain too.
 
-Two fixes were tried, measured, and rejected. Both are recorded here because
-the measurement is the useful part.
+Two prompt fixes were tried, measured, and rejected. They are recorded because
+the measurements are the useful part.
 
 **First: a collision note.** The scanner was told that a line prefixed with
 the person's name is the person and not the bot. Measured with interleaved
@@ -481,18 +481,41 @@ once by the classifier called directly with no cache in the way. One message
 gained, one message lost. Reproducibly, in both directions.
 
 **Second: a kinship note.** The scanner was told, factually, that Jade is
-`em` and Damian is `anh`, so rule 5 — "somebody talking to the other person
-in the room" — is a rule it can actually apply. It fixed nothing and went
+`em` and Damian is `anh`, so rule 5 — "somebody talking to the other person in
+the room" — is a rule it can actually apply. It fixed nothing and went
 sideways on a shout of the bot's name.
 
-Neither shipped. The finding is the one worth keeping: **the scanner moves by
-roughly one message in each direction between runs**, so a change smaller
-than a whole message cannot be measured against it at these sample sizes, and
-prompt tuning is the wrong tool. The next real win is making the scanner
-stable — a deterministic rule in front of it, or a more reliable verdict — not
-rewording what it is told. `tests/live_repaired.py` is the harness that
-surfaces this, and it still scores **12/15 on the labelled set, 3/3 on the
-complaints, 10/30 on the messages with no reply target**.
+What shipped instead was **not a prompt change**: it is a deterministic rule
+in front of the scanner. `people.kinship_address` reads the room's own terms
+out of `KINSHIP_TERMS`, keyed by Discord id, and settles the question in code:
+
+- **"A tên j"** opens with Damian's kinship word, so it is a message to
+  Damian. Settled in code — `addressed to Lain by kinship term, not to the
+  bot` — before any model is asked. The defect does not recur and cannot:
+  the same words give the same answer every time.
+- **"em" is the word for Jade and the word Jade calls herself.** So a kinship
+  word that belongs to whoever just spoke is a pronoun, not an address, and
+  the rule says nothing at all. Measured: without that check it fired on
+  "E k quantam thk kia nx" — Jade saying she does not care any more — and
+  settled a message that had to be answered.
+- A message that also names the bot ("a ơi lain trả lời đi") is left to the
+  scanner, because only the model reading the room can tell which of the two
+  it is.
+
+Measured over the full pipeline on the same labelled set, **before → after**:
+
+| set | before | after |
+|---|---|---|
+| the 15 labelled messages | 12 / 15 | **13 / 15** |
+| the 3 messages the room complained about | 3 / 3 | 3 / 3 |
+| the 30 messages with no reply target | 10 / 30 | 10 / 30 |
+
+and the rule is provably not involved in the one complaint that went quiet in
+a single run — it fires on none of them. That fluctuation is the scanner's own
+instability, which is the finding underneath all of this: **it moves by roughly
+one message in each direction between runs**, so no change smaller than a
+whole message can be measured against it at these sample sizes. A deterministic
+rule is not subject to that, which is why it was worth building.
 
 ### The whole room, and who decides
 
@@ -578,6 +601,30 @@ it":
 `tests/live_recall.py` checks the whole path against the real database and the
 real model, with a control: the same question without the line in the record
 gets "I haven't said anything", and with it the bot quotes itself.
+
+### An unprompted line says what it came from
+
+The room asked where these lines were coming from — sometimes one just arrived
+out of nowhere, and there was nothing in the room or in what had been read that
+made it follow. The cause was a prompt rule that was doing the opposite of what
+it looked like it was doing: when the bot had looked something up, it was told
+*"do not say that she looked it up"*. So the one thing that would have made the
+line traceable was the one thing it was forbidden to mention. A line built on
+the news alone had it worse — nothing before it in the room, no lookup, and
+nothing in the line that said what it was about.
+
+So the turn now asks her to name what she read, briefly, in her own words:
+
+- **something she looked up** — the site, the story, the thing somebody said it
+  was about. `"vừa thấy cái này"`, `"just read that they…"`. A clause at the
+  front of the line, not the page read back and not a link.
+- **today's news** — which of the items the line came out of, so the room can
+  see what she has been reading. Still not the headline read out and not a
+  summary of the feed.
+
+The act of looking things up is still not mentioned — that is the same rule as
+before, and it is what keeps the line sounding like a person rather than a bot
+reporting on its own search. It is the *thing* she names, not the tool.
 
 ### The room's own rules
 

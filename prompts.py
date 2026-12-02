@@ -910,6 +910,17 @@ def build_proactive_turn(*, bot_name: str = "Lain", news=None, found="",
                 f"{bot_name} knows these things:\n"
                 + "\n".join(f"- {text}" for text, _item in items)
                 + "\n"
+                # A line about one of these is the line the room could
+                # least place: there is nothing before it in the room
+                # that mentions it, nothing was looked up, and it reads
+                # as a thought out of nowhere. So the item is named in
+                # the line itself.
+                "- If her line comes out of one of these, say which one - "
+                "the story, the site, the thing that happened - in her own "
+                "words, so the room can see what she has been reading. One "
+                "clause at the front of the line: 'hôm nay có tin...', "
+                "'saw that...'. Not the headline read out, not a link, and "
+                "not a summary of the whole feed.\n"
             )
 
     if target:
@@ -951,6 +962,17 @@ def build_proactive_turn(*, bot_name: str = "Lain", news=None, found="",
             "- If the room has been talking about something, her line is "
             "about that - what she knows is what she brings to it, not the "
             "other way round.\n"
+            # The room could not tell where the unprompted lines were
+            # coming from - a remark about technology, a question about
+            # how somebody is, and it all read as the same thought out
+            # of nowhere. So the thing she read is named, briefly, in
+            # her own words: enough that the room can see what the line
+            # came from, and not the whole page read back at them.
+            "- Name what she read, briefly and in her own words - the site, "
+            "the story, the thing somebody said it was about. 'vừa thấy cái "
+            "này', 'just read that they...'. The room should be able to see "
+            "what the line came out of. That is a clause at the front of the "
+            "line, not a summary and not a link.\n"
         )
 
     if lines:

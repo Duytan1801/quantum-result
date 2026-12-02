@@ -419,6 +419,86 @@ def _reads_as_address(text: str, start: int, entry) -> bool:
     return False
 
 
+def kinship_address(text: str, roster, terms=None, bot_names=(),
+                    bot_user_id=None, author_id=None) -> tuple[str, str]:
+    """Who in the room this message addresses with a kinship word.
+
+    "A tên j" is "what is your name, A" - a question to Damian, and
+    nothing to do with the bot. "E ơi ngủ đi" is to Jade. The room
+    addresses each other in Vietnamese kinship terms, and the terms are
+    configuration keyed by Discord id, so a room with different people
+    carries different terms and nobody has to be written into the code.
+
+    A message that opens with somebody else's kinship word is a message
+    to that person. That is exact and free, and it is the one thing the
+    scanner could not work out in a room where the bot and one of the
+    people are both called Lain: it read the person's lines as the bot
+    talking, because the bot is called Lain too, and answered a question
+    that was plainly his.
+
+    `author_id` is who is speaking, and it matters more than it looks.
+    "em" is both the word for Jade and the word Jade calls *herself*:
+    "E k quantam thk kia nx" is Jade saying she does not care any more,
+    not a message addressed to Jade. Measured, the rule fired on it and
+    settled a message that had to be answered. So a kinship word that
+    belongs to the person who just spoke is a pronoun, not an address,
+    and the rule says nothing at all.
+
+    Returns (id, name) for the person the message addresses, or ("", "")
+    when it does not open with somebody else's kinship word - which is
+    most of the time, and which leaves the decision exactly where it
+    was.
+
+    A message that names the bot is left to the scanner: "a ơi lain trả
+    lời đi" opens with a person's name and is about the bot, and only
+    the model reading the room can tell which of the two it is.
+    """
+    if not text:
+        return "", ""
+
+    # The bot is being talked to somewhere in this message, so whatever
+    # it opens with is not the whole story.
+    lowered = text.lower()
+    for name in bot_names or ():
+        needle = str(name).lower()
+        if needle and re.search(rf"(?<![a-z]){re.escape(needle)}(?![a-z])",
+                                lowered):
+            return "", ""
+
+    stripped = text.strip().lstrip(".,!?¿¡:;…-–— \t\n")
+    words = stripped.split()
+    if not words:
+        return "", ""
+    # Only the first word: a kinship word that deep into a sentence is
+    # part of a sentence, not an address.
+    front = words[0].strip(_EDGE).lower()
+    if not front:
+        return "", ""
+
+    for entry in roster or ():
+        if not isinstance(entry, dict):
+            continue
+        user_id = str(entry.get("id") or "")
+        if not user_id:
+            continue
+        if bot_user_id and user_id == str(bot_user_id):
+            continue
+        if author_id and user_id == str(author_id):
+            # "em" is the word for Jade and the word Jade calls herself.
+            # This is a pronoun, not an address.
+            continue
+        found = (terms or {}).get(user_id)
+        if not found:
+            continue
+        term = str(found[0]).lower()
+        short = tuple(str(s).lower() for s in (found[1] if len(found) > 1
+                                               else ()))
+        if front == term or front in short:
+            who = entry.get("plain") or entry.get("name") or user_id
+            return user_id, str(who)
+    return "", ""
+
+
 def mentions_in(text: str) -> list[str]:
     """The ids of everybody tagged in this text."""
     return _MENTION.findall(text or "")
