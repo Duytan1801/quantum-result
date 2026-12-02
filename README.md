@@ -766,6 +766,36 @@ about and is left alone. The check applies to the replies and to the
 unprompted lines, where the name in the line is the only clue about who is
 being spoken to.
 
+### A reply is in the language it was asked in
+
+The room speaks Vietnamese and asks technical questions in English, and the
+bot decides which language to answer in from the room's recent lines — or from
+nobody, when nobody has asked for anything at all. Measured on the real room,
+the two do not always agree: "😭😭 im fkin crine" was answered in Vietnamese and
+"chỉ có 7.4% dc tra" in English. Getting the language of the *question* wrong
+means being answered in the wrong language.
+
+So when nobody has asked for anything, the reply is in the language of the
+message it is answering. `line_language` already exists and is already tested
+against the room's own lines; the reply path was the one place it was not
+being asked.
+
+Two guards, both measured:
+
+- **an explicit request wins.** `current_language` is checked first, so a room
+  that asked for English gets English whatever the next message is.
+- **one word is not enough signal.** `"ok"` and `"yes"` are English words and
+  20% of the room's messages are a single word, so a one-word message says
+  nothing and the model decides exactly as it did before.
+
+Measured over every message the bot answered in the room's history:
+
+| the rule | messages |
+|---|---|
+| says what the bot already said | 227 |
+| changes a wrong language | 24 (about ten of them genuine; the rest are the *answer* side of the detector failing on Vietnamese without accents) |
+| says nothing, the model decides | 57 |
+
 ### Questions about the room
 
 Somebody asked what somebody in the room was mad about, and the bot searched

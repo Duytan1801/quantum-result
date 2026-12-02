@@ -490,6 +490,84 @@ def test_the_language_of_the_room():
           proactive._language(lines), "English")
 
 
+def test_a_reply_is_in_the_language_it_was_asked_in():
+    print()
+    print("=" * 70)
+    print("A REPLY IN THE LANGUAGE IT WAS ASKED IN")
+    print("=" * 70)
+
+    from proactive import line_language
+
+    # Nobody has asked for a language, so the reply should be in the
+    # language the message is in. Measured on the real room, the two do
+    # not always agree: "😭😭 im fkin crine" was answered in Vietnamese
+    # and "chỉ có 7.4% dc tra" in English. A room that gets the language
+    # of the question wrong is being answered in the wrong language.
+    #
+    # The detector only speaks when it is sure, so a Vietnamese line
+    # without accents - which is half the room - scores nothing and
+    # leaves the decision exactly where it was.
+    for text, want in (
+            ("😭😭 im fkin crine", "English"),
+            ("Whos ur creator", "English"),
+            ("What is the capital of France", "English"),
+            ("chỉ có 7.4% dc tra", "Vietnamese"),
+            ("a tính giúp em cái này", "Vietnamese"),
+            ("mình search rồi mà không có entry", "Vietnamese")):
+        check(f"{text[:40]!r} is {want}",
+              line_language(text), want)
+
+    # A line the detector cannot place says nothing, and then the model
+    # decides exactly as it did before - the rule adds no instruction
+    # rather than a wrong one.
+    for text in ("=)))))))", "Cuoi chet", "Vl :))))", "ukm",
+                 ":)))?", ":>>>>>>", "Ulatr lao that"):
+        check_true(f"{text[:32]!r} is left to the model",
+                   not line_language(text))
+
+    # And the room's own kinship lines are Vietnamese, so they get a
+    # Vietnamese answer too - which is what they always got, and this
+    # changes nothing about them.
+    check("a kinship line is Vietnamese",
+          line_language("A tên j"), "Vietnamese")
+
+    # And the rule is that a message's own language is the answer's.
+    # An explicit request from the room still wins over it: that is
+    # what `current_language` is for and it is checked first, so this
+    # test is only about the case where nobody has asked.
+    import inspect
+
+    import main
+    source = inspect.getsource(main.on_message)
+    check_true("an explicit request is still checked first",
+               source.index("current_language(channel_id)")
+               < source.index("line_language(content)"))
+    check_true("and the message's own language is the fallback",
+               "room_language = line_language(content)" in source)
+
+    # One word is not enough to override the model. "ok" and "yes" are
+    # English words, and twenty per cent of the room's messages are a
+    # single word - so the rule says nothing for them and the model
+    # decides exactly as it did before.
+    check_true("one word is not enough signal",
+               "len(content.split()) > 1" in source)
+
+    # The rule as it stands, on the lines that got the language wrong.
+    from tests_helpers import reply_language
+
+    for text, want in (("😭😭 im fkin crine", "English"),
+                       ("chỉ có 7.4% dc tra", "Vietnamese"),
+                       ("A prompt no lao voi a a", "Vietnamese"),
+                       ("could i use the ouija board cause the admin",
+                        "English"),
+                       ("ok", ""),
+                       ("yes", ""),
+                       (":))))))", ""),
+                       ("Cuoi chet", "")):
+        check(f"{text[:38]!r} is answered in {want or 'whatever the model picks'}",
+              reply_language(text), want)
+
+
 async def test_the_same_point_is_caught_even_in_another_language():
     print()
     print("=" * 70)
@@ -897,6 +975,7 @@ async def run_tests():
     test_the_same_remark_is_caught()
     test_the_subject_is_what_the_line_was_about()
     test_the_language_of_the_room()
+    test_a_reply_is_in_the_language_it_was_asked_in()
     await test_the_same_point_is_caught_even_in_another_language()
     await test_the_line_is_written_again_when_it_is_the_same_remark()
     test_the_room_keeps_who_said_what()

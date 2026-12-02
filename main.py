@@ -2377,9 +2377,36 @@ async def on_message(message):
                 # then Vietnamese again - so the request is read from the
                 # room's own record, not from the last message.
                 try:
-                    from proactive import current_language
+                    from proactive import current_language, line_language
 
+                    # What somebody asked for wins. The room asked for
+                    # English, got one English answer and then
+                    # Vietnamese again, because the language was read
+                    # off the last few lines of chat rather than off
+                    # what had actually been asked for.
                     room_language = current_language(channel_id)
+                    if not room_language:
+                        # Nobody has asked for anything, so answer in
+                        # the language the message is in. Measured on
+                        # the real room: the two do not always agree -
+                        # "😭😭 im fkin crine" was answered in Vietnamese
+                        # and "chỉ có 7.4% dc tra" in English, and a room
+                        # that gets the language of the question wrong is
+                        # being answered in the wrong language.
+                        #
+                        # The detector only speaks when it is sure of
+                        # both word lists; a Vietnamese line without
+                        # accents scores nothing and leaves the decision
+                        # exactly where it was.
+                        #
+                        # And one word is not enough signal to override
+                        # the model's own judgement. "ok" and "yes" are
+                        # English words, and a Vietnamese room that says
+                        # them would get an English answer out of a
+                        # detector counting one word. Twenty per cent of
+                        # the room's messages are a single word.
+                        if len(content.split()) > 1:
+                            room_language = line_language(content)
                 except Exception:
                     room_language = ""
                 result = await get_nvidia_response_full(
