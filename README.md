@@ -455,6 +455,45 @@ The other half is unchanged, which was the point of measuring it: a message
 that is for the other person still stays silent, and a remark in passing that
 is not a reply to the bot still goes nowhere.
 
+### The scanner, and the room's other Lain
+
+One error in the decision set is real and reproducible: Jade asked Damian
+what his name was — "A tên j", with Damian answering himself two messages
+later — and the scanner answered it. In a private exchange between two
+people, the bot should have stayed quiet.
+
+The cause is not the words. It is the room: **the bot and one of the people
+are both called Lain.** The bot's Discord name is `lain2`, it answers to
+`lain`, and Damian's name in the room is `Lain`. So the scanner is told
+`"A bot named Lain … is in a group chat with: jade_m8, Lain."`, and its feed
+of the last few messages shows `Lain:` for the person — which reads as the
+bot, because the bot is called Lain too.
+
+Two fixes were tried, measured, and rejected. Both are recorded here because
+the measurement is the useful part.
+
+**First: a collision note.** The scanner was told that a line prefixed with
+the person's name is the person and not the bot. Measured with interleaved
+arms and repeated rounds, that note fixed the target message **four rounds
+out of four** — and it silenced a plain question for the bot
+("Whats hochiminh city temperature") **four out of four**, confirmed twice,
+once by the classifier called directly with no cache in the way. One message
+gained, one message lost. Reproducibly, in both directions.
+
+**Second: a kinship note.** The scanner was told, factually, that Jade is
+`em` and Damian is `anh`, so rule 5 — "somebody talking to the other person
+in the room" — is a rule it can actually apply. It fixed nothing and went
+sideways on a shout of the bot's name.
+
+Neither shipped. The finding is the one worth keeping: **the scanner moves by
+roughly one message in each direction between runs**, so a change smaller
+than a whole message cannot be measured against it at these sample sizes, and
+prompt tuning is the wrong tool. The next real win is making the scanner
+stable — a deterministic rule in front of it, or a more reliable verdict — not
+rewording what it is told. `tests/live_repaired.py` is the harness that
+surfaces this, and it still scores **12/15 on the labelled set, 3/3 on the
+complaints, 10/30 on the messages with no reply target**.
+
 ### The whole room, and who decides
 
 `FULL_HISTORY=1` gives the model the room as it was, not a window of it: the
