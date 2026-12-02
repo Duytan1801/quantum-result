@@ -488,14 +488,14 @@ def kinship_address(text: str, roster, terms=None, bot_names=(),
             # This is a pronoun, not an address.
             continue
         found = (terms or {}).get(user_id)
-        if not found:
-            continue
-        term = str(found[0]).lower()
-        short = tuple(str(s).lower() for s in (found[1] if len(found) > 1
-                                               else ()))
-        if front == term or front in short:
-            who = entry.get("plain") or entry.get("name") or user_id
-            return user_id, str(who)
+        if found:
+            term = str(found[0]).lower()
+            short = tuple(str(s).lower() for s in (found[1] if len(found) > 1
+                                                   else ()))
+            if front == term or front in short:
+                who = entry.get("plain") or entry.get("name") or user_id
+                return user_id, str(who)
+
     return "", ""
 
 

@@ -549,7 +549,6 @@ KINSHIP_TERMS = {
 # term that does not belong in a reply.
 KINSHIP_WORDS = ("anh", "em", "chị")
 
-
 def kinship_for(person_id) -> tuple[str, tuple[str, ...]] | None:
     """The kinship term for somebody, if the room has one for them."""
     if not person_id:
