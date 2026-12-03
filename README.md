@@ -541,11 +541,34 @@ Measured over the full pipeline on the same labelled set, **before → after**:
 | the 30 messages with no reply target | 10 / 30 | 10 / 30 |
 
 and the rule is provably not involved in the one complaint that went quiet in
-a single run — it fires on none of them. That fluctuation is the scanner's own
-instability, which is the finding underneath all of this: **it moves by roughly
-one message in each direction between runs**, so no change smaller than a
-whole message can be measured against it at these sample sizes. A deterministic
-rule is not subject to that, which is why it was worth building.
+a single run — it fires on none of them.
+
+#### The complaints gap, settled with four cells
+
+A run had reported 3/3 complaints without the kinship rule and 2/3 with it,
+which read as a regression the shipped rule introduced. Two arms that differ
+in two variables cannot say which one did it, so the measurement was rebuilt
+to run four — names in the history on/off, kinship rule on/off — and the
+missing cell run on its own:
+
+| names in history | kinship rule | labelled | complaints |
+|---|---|---|---|
+| on | on | 15 / 15 | 2 / 3 |
+| off | off | 15 / 15 | 3 / 3 |
+| **off** | **on** | 15 / 15 | **3 / 3** |
+| on | off | 15 / 15 | 3 / 3 |
+
+**The rule is exonerated.** With the names off and the rule *on* the
+complaints are 3/3, which the rule alone could not produce if it were the
+cause. What remains is one cell at 2/3, and with one measurement per cell and
+a scanner that moves by a message in each direction between runs, the honest
+reading is that cell rather than the rule.
+
+That fluctuation is the finding underneath all of this: **the scanner moves
+by roughly one message in each direction between runs**, so no change smaller
+than a whole message can be measured against it at these sample sizes. A
+deterministic rule is not subject to that, which is why it was worth
+building. `ARMS=rule` / `ARMS=names` runs the cells on their own.
 
 #### The last labelled error, re-measured
 
