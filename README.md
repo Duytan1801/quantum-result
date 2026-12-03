@@ -547,6 +547,27 @@ one message in each direction between runs**, so no change smaller than a
 whole message can be measured against it at these sample sizes. A deterministic
 rule is not subject to that, which is why it was worth building.
 
+#### The last labelled error, re-measured
+
+`"Ulatr bả vẫn typin"` — *"Ủa là trời, [nó] bảo vẫn typing"*: an exclamation and
+a third-party status remark, and the log labels it as for somebody else
+(named Lain answered it). Through the full measurement it came back ANSWER.
+
+Asked the same question through the production path — `presence.decide` with
+the room's own record as the feed, three times — **it stays quiet, 3 of 3.**
+So the error in the measurement is not reproducible through the path that
+actually runs; it is the scanner's instability with a differently-built feed,
+not a rule anyone can write. The probe is `tests/../probe_names.py` territory:
+the first hypothesis (that the scanner is shown the styled Unicode name
+`𝐣𝐚𝐝𝐞_𝐦𝟖` and cannot tell who said what) was measured and rejected — both
+the plain and the styled feed give the same answer.
+
+That leaves the labelled set at **13/15 with no known deterministic fix for the
+remaining one**, which is the honest position and not a gap in effort: the
+three remaining errors are all the scanner moving one message, and the fix for
+that is making the scanner stable rather than adding another rule in front of
+it.
+
 ### The whole room, and who decides
 
 `FULL_HISTORY=1` gives the model the room as it was, not a window of it: the
