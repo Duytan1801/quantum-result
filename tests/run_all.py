@@ -52,6 +52,7 @@ LIVE = [
     "probe_personal_deep.py",
     "probe_natural.py",
     "live_persona.py",
+    "live_room_record.py",
     "test_detached_store.py",
 ]
 

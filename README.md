@@ -438,8 +438,17 @@ is the correct outcome, and the reason the live sample of unprompted lines
 holds its record rather than growing with junk.
 
 Measured on the live room: the bot tried after the un-mute, the line was a
-repeat, nothing was posted, and the record stayed at **0 template openers,
-0 lines ending in `lol`, 0 partner moves**.
+repeat, and nothing was posted — which is how the sample stopped growing
+for a while, and how it later grew again with new material rather than
+with junk.
+
+The check is a live test now, `tests/live_room_record.py`, so the sample
+can be re-measured rather than remembered: it reads the room from Discord
+and counts the unprompted lines against the tells. On seven lines —
+counted on the 3rd of December, after the deploys — it is **0 template
+openers** (the room's old log: 16 of 35), **0 lines ending in `lol`** (9 of
+35), **0 partner moves**, **0 raw handles**, **0 machine footers**, **0
+repeated emoji**, and **no story twice**.
 
 ### The shape the scanner did not give
 
