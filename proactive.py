@@ -990,10 +990,20 @@ SUBJECT_MEMORY = 6
 # memory than three.
 READ_MEMORY = 6
 
-# How long a subject is retired before she may say it again. Six hours:
-# long enough that the same remark is not back before lunch, short
-# enough that a quiet room is not silent for ever.
-SUBJECT_REST_SECONDS = 6 * 3600
+# How long a subject is retired before she may say it again.
+#
+# Two hours, and the number comes from the room rather than from
+# taste. The Warren Buffett lines were 109 and 72 minutes apart, so
+# a two-hour floor blocks both - which is what the cap was for.
+# And the live room was idle for 171 minutes with a full window and
+# nothing to say, so six hours would have kept it mute for another
+# three: a subject that may be said again after two hours does not
+# come back "before lunch" in a room that talks in the evening.
+#
+# The clock is the nudge; the repetition is caught by the self-check
+# and the word check, which read the actual lines. So the floor can
+# be short without the bot repeating itself.
+SUBJECT_REST_SECONDS = 2 * 3600
 
 _SUBJECT_STOP = {
     "news", "story", "thing", "things", "talk", "update", "article",

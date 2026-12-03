@@ -764,6 +764,24 @@ async def test_reads_and_silent_actions():
     check_true("and they are no longer forbidden",
                "already brought up" not in text)
 
+    # And the floor itself. Two hours, because the room's own repeats
+    # were 109 and 72 minutes apart - a two-hour floor blocks both - and
+    # the live room sat idle for 171 minutes with a full window, so six
+    # hours would have kept it mute for another three.
+    half = proactive.SUBJECT_REST_SECONDS
+    text = proactive._context_text(
+        channel_name="model", people="jade_m8", lines=[("jade_m8", "x")],
+        now=now, news=None, idle_minutes=2,
+        subjects=["one"], stamps=[now - half + 60])
+    check_true("just under the floor it is still forbidden",
+               "may return to one of these" not in text)
+    text = proactive._context_text(
+        channel_name="model", people="jade_m8", lines=[("jade_m8", "x")],
+        now=now, news=None, idle_minutes=3,
+        subjects=["one"], stamps=[now - half - 60])
+    check_true("just over it, it is offered back",
+               "may return to one of these" in text)
+
     # A subject with no age - a row from before this existed - is old
     # enough to say again, because the alternative is one that can
     # never be said.
