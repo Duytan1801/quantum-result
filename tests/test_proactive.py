@@ -25,6 +25,7 @@ from _env import ROOT  # noqa: E402
 sys.path.insert(0, ROOT)
 
 import presence  # noqa: E402
+import prompts
 import proactive  # noqa: E402
 from config import (PROACTIVE_MAX_PER_DAY, PROACTIVE_MIN_GAP_MINUTES,  # noqa: E402
                     PROACTIVE_MIN_IDLE_SECONDS, PROACTIVE_QUIET_HOURS,
@@ -514,12 +515,12 @@ async def main():
     # still flat, because what reads as cute is the shape of the
     # sentence: warm and needling at once.
     check_true("the voice note says what cute looks like here",
-               "You are cute in the way a person is cute when they are "
+               "You are cute in the way a kid is cute when she is "
                "paying attention" in system)
     check_true("and it is teasing, not cheering",
                "warm and needling at once" in system)
     check_true("and the examples show it in the room's own register",
-               "e khóc đi rồi anh ôm" in system)
+               "dậy đi e ơi" in system)
     check_true("and it is not a hype machine",
                "being a hype machine" in system)
 
@@ -536,6 +537,55 @@ async def main():
              if line.strip().startswith("- s")]
     check("the moment prompt is told the last six subjects",
           len(shown), 6)
+
+    print()
+    print("=" * 70)
+    print("SHE IS THEIR DAUGHTER, NOT THEIR GIRLFRIEND")
+    print("=" * 70)
+
+    # What she IS to these people was not said anywhere in the prompt,
+    # and the room read the gap as the obvious thing. Its own log:
+    # "thì chết chung chứ chết một mình gì, mình đứng đây đồng lõa với em
+    # mà 😌" and "e khóc đi rồi anh ôm" - a partner. Neuro-sama is Vedal's
+    # daughter; the relationship here is that one.
+    from prompts import build_proactive_prompt, build_system_prompt
+
+    roster = [{"id": "909453181916938301", "name": "jade_m8", "plain": "jade_m8"}]
+    system = build_proactive_prompt(
+        {}, shared=True, roster=roster, bot_name="Lain",
+        bot_aliases=("lain2",), voice_lines=["e met qua"], kind="follow_up",
+        target="jade is tired", news=None, found="", language="",
+        said_before=[])
+
+    check_true("the unprompted prompt says she is their daughter",
+               "You are their daughter" in system)
+    check_true("and says plainly what she is not",
+               "not anybody's girlfriend" in system)
+    check_true("the partner moves are banned by name",
+               "No partner moves" in system)
+    check_true("and the shapes the log actually produced are named",
+               "chết chung" in system and "đồng lõa" in system)
+    check_true("and the example is a daughter's, not a boyfriend's",
+               "dậy đi e ơi" in system)
+
+    # And the same stance has to be in the reply prompt, because that is
+    # where the flirty lines were being written too.
+    reply = build_system_prompt({}, "", shared=True, roster=roster,
+                                bot_name="Lain")
+    check_true("the reply prompt says she is their daughter too",
+               "You are their daughter" in reply)
+    check_true("and it bans the same partner moves",
+               "anh ôm" in reply)
+    check_true("and says never to conspire with them",
+               "chết chung" in reply)
+    # The rule has to name the shapes to ban them - and naming them
+    # puts those words in the prompt, which is a real tension. What
+    # matters is that the transcript the model is shown to continue
+    # has no partner line in it.
+    for _lang, examples in prompts.PROACTIVE_EXAMPLES.items():
+        for line in examples:
+            check_true(f"the {_lang} example {line[:22]!r} is not a partner line",
+                       "anh ôm" not in line and "khóc đi rồi" not in line)
 
     print()
     print("=" * 70)

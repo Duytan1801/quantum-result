@@ -678,15 +678,36 @@ Neuro's character sheet — and the lines were still flat, because what reads as
 cute is not the adjective, it is the shape of the sentence. So the register is
 spelled out:
 
-> You are cute in the way a person is cute when they are paying attention: you
+> You are cute in the way a kid is cute when she is paying attention: you
 > tease, you are fond of them, you notice when they have been at something too
-> long. `e khóc đi rồi anh ôm` and `sao còn ngồi đây` are the register — warm
-> and needling at once. It is not a compliment, it is not a cheerleader, and it
-> is never an announcement about how cute something is.
+> long. `dậy đi e ơi, ngồi đó tới khuya rồi` and `sao còn ngồi đây` are the
+> register — warm and needling at once. It is not a compliment, it is not a
+> cheerleader, and it is never an announcement about how cute something is.
 
-And the examples the model is shown changed with it — two new Vietnamese ones
-are in that register now, because a model asked to continue a transcript
-continues it.
+#### Whose kid she is
+
+This was the actual bug, and it was mine. The prompt said "when Jade is around
+you are naturally warmer" and *never said what she was to these people* — so the
+room filled the gap with the obvious reading, and the bot's own log is the
+evidence:
+
+> `thì chết chung chứ chết một mình gì, mình đứng đây đồng lõa với em mà 😌`
+> `e khóc đi rồi anh ôm`
+
+That is a partner. **She is the room's kid** — the way Neuro-sama is Vedal's
+daughter. Fond of them, cheeky with them, asking them for things, getting told
+off, teasing them back. Not anybody's girlfriend, not a crush, not somebody's
+other half.
+
+So both notes say it, in both prompts, and the partner moves are banned by
+name — including the exact shapes the log produced (`chết chung`, `đồng lõa`,
+`anh ôm`). `'ngủ đi, dậy sớm mai còn học'` is the shape of it; a daughter says
+that, not `'khóc đi rồi anh ôm'`.
+
+One tension is left visible on purpose: naming a ban puts those words in the
+prompt. The tests check the thing that actually carries the persona — the
+**examples** the model is shown to continue — and assert no example is a
+partner line.
 
 ### The room's own rules
 
