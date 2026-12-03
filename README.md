@@ -427,6 +427,33 @@ and answered anyway ("the last message was for jade_m8, not you — so i
 shouldn't answer. but since you..."). So the fact decides in the code, where
 it is exact, and the model decides only what Discord cannot place.
 
+### How loudly the room asked decides what is kept
+
+The interruption was a yes-or-no: the room demanding the bot lost the
+whole answer, whatever it said. Neuro-sama's `actions/force` carries a
+priority, and it is the difference between *whether* she stops and *how
+fast* — `low` waits until she has finished, `medium` makes her finish the
+current utterance sooner, `high` shortens it, `critical` interrupts her
+at once.
+
+So the level is recorded with the moment, and it decides what is kept:
+
+| level | what it means here | what happens to the answer |
+|---|---|---|
+| `critical` | a "stop", or somebody asking again while the bot is still writing | abandoned, and the new message gets the turn |
+| `high` | a mention or a reply while the bot is mid-answer | cut short — the turn stops and what it already knew is said briefly, via the same call the step-limit uses |
+| `""` | the two of them talking to each other | nothing; the turn completes and they queue |
+
+The reason `critical` is not "anything that wants the bot": *stop ur
+gibbering* is the room withdrawing, and a reply to that is the complaint.
+Somebody asking a second time while the bot is still writing is not a
+request either — `_demand_is_insistent` treats it as an insistence. A
+mention while a long answer is being written is `high`: they want it now,
+but it already knows something.
+
+`should_stop` returns the level rather than a boolean, and `main.py`
+records `(moment, level)`.
+
 ### The bot stops when the room moves on
 
 A turn in flight used to write its whole answer no matter what the room
