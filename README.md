@@ -384,6 +384,21 @@ again…` — and it goes back **beside** the result, not instead of it, so the
 arguments still run and the model can correct on the next step. That is
 the retry, done as a message rather than as an exception.
 
+### A subject is retired for a while, not for ever
+
+The live room sat on `QUIET - nothing worth saying` every minute for two
+hours, with the gate open and the room idle — because the subjects window
+was **full** (six of six) and nothing new had been said in the room or in
+the feed. A bot that has said everything once is not a bot that should be
+silent for ever, but that is what the cap made it.
+
+So subjects now carry their age, and after `SUBJECT_REST_SECONDS` (six
+hours) the decision prompt offers them back in a second list — *"Subjects
+you have not brought up for a while — you may return to one of these if
+there is nothing new to say"* — rather than only forbidding them. A subject
+with no age, from a row written before this existed, is treated as rested,
+because the alternative is one that can never be said at all.
+
 ### The shape the scanner did not give
 
 The scanner answers with two characters — a decision (A/W/Q) and a shape
@@ -709,6 +724,15 @@ steadier scanner, not another rule in front of it.
 
 So the honest figure on fifty messages is **45/50 as labelled, and 49/50
 once the labels are read back against the log they came from**.
+
+#### And it reproduces
+
+Re-run at the same size after the shape fix: **45 / 50 again, with the same
+five errors.** Two independent runs of fifty messages now agree exactly,
+which means the ±1 noise the earlier sample could not see through is gone
+at this size — and the remaining errors are real and consistent rather than
+a coin-flip. The shape fix did not move the score, and was never expected
+to: it changes how long a reply is, not whether it is sent.
 
 #### The last labelled error, re-measured
 

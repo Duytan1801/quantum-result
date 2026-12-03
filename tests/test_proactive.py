@@ -728,4 +728,66 @@ async def test_reads_and_silent_actions():
     proactive.STATE.pop(silent_channel, None)
 
 
+    print()
+    print("=" * 70)
+    print("A SUBJECT IS RETIRED FOR A WHILE, NOT FOR EVER")
+    print("=" * 70)
+
+    # The live room sat on "nothing worth saying" every minute for two
+    # hours, with the gate open and the room idle, because the subjects
+    # window was full and nothing new had been said. A bot that has said
+    # everything once is not a bot that should be silent for ever.
+    import time as _time
+
+    subs = ["Jade's feeling", "the c.ai sale", "the Twitch CEO",
+            "the search agent", "the hair comment", "gold"]
+    now = _time.time()
+
+    text = proactive._context_text(
+        channel_name="model", people="jade_m8", lines=[("jade_m8", "x")],
+        now=now, news=None, idle_minutes=150,
+        subjects=subs, stamps=[now - 60 * i for i in range(6)])
+    check_true("with every subject fresh, they are forbidden",
+               "already brought up" in text)
+    check_true("and none are offered back",
+               "may return to one of these" not in text)
+
+    # The same six, six hours on: they are hers again.
+    text = proactive._context_text(
+        channel_name="model", people="jade_m8", lines=[("jade_m8", "x")],
+        now=now, news=None, idle_minutes=6 * 60,
+        subjects=subs, stamps=[now - 60 * i - 6 * 3600 for i in range(6)])
+    check_true("after a rest they are offered back",
+               "may return to one of these" in text)
+    check_true("and the offer names them",
+               "gold" in text.split("may return to one of these")[-1])
+    check_true("and they are no longer forbidden",
+               "already brought up" not in text)
+
+    # A subject with no age - a row from before this existed - is old
+    # enough to say again, because the alternative is one that can
+    # never be said.
+    text = proactive._context_text(
+        channel_name="model", people="jade_m8", lines=[("jade_m8", "x")],
+        now=now, news=None, idle_minutes=10,
+        subjects=subs, stamps=[])
+    check_true("a subject with no age is offered back",
+               "may return to one of these" in text)
+
+    # And noting a subject again does not fill the window: it moves to
+    # the front with a new age.
+    channel = "subject-age-test"
+    proactive.STATE.pop(channel, None)
+    for subject in subs:
+        proactive.note_subject(channel, subject)
+    for i in range(9):
+        proactive.note_subject(channel, f"later {i}")
+    state = proactive.state_for(channel)
+    check("only the last five are kept",
+          len(state.subjects), proactive.SUBJECT_MEMORY)
+    check_true("and their ages came with them",
+               len(state.subject_stamps) == len(state.subjects))
+    proactive.STATE.pop(channel, None)
+
+
 asyncio.run(main())

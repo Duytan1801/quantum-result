@@ -107,6 +107,7 @@ async def test_the_state_survives_a_restart():
         state.last_proactive = 1700000000.0
         state.ignored = 2
         state.subjects = ["the anime thing", "the weather"]
+        state.subject_stamps = [1699999000.0, 1700000000.0]
         state.silenced_until = 1700003600.0
         state.language = "English"
         state.language_until = 1700010000.0
@@ -126,6 +127,8 @@ async def test_the_state_survives_a_restart():
         check("the count of unanswered lines survived", state.ignored, 2)
         check("the subjects survived", state.subjects,
               ["the anime thing", "the weather"])
+        check("and their ages came back with them",
+              state.subject_stamps, [1699999000.0, 1700000000.0])
         check("the silence survived", state.silenced_until, 1700003600.0)
         check("the language survived", state.language, "English")
         check("the burst count survived", len(state.hour_stamps), 2)
@@ -138,10 +141,25 @@ async def test_the_state_survives_a_restart():
         await proactive.save_state(ROOM)
         check("the stored fields are plain values",
               stored[ROOM]["ignored"], "2")
-        check("the subjects are stored as one string",
-              stored[ROOM]["subjects"], "the anime thing | the weather")
+        check("the subjects are stored as one string, each with its age",
+              stored[ROOM]["subjects"],
+              "the anime thing@1699999000 | the weather@1700000000")
         check("the decision is stored as a string",
               stored[ROOM]["last_decision"], "said - the deadline slipped again")
+
+        # A row written before subjects carried their age: the subject
+        # reads, and it is treated as old enough to say again - the
+        # safer of the two, because the alternative is a subject that
+        # can never be said.
+        stored.clear()
+        await storage.db_set_proactive_state(ROOM, {"subjects":
+                                            "the old thing | the other"})
+        proactive.STATE.pop(ROOM, None)
+        state = await proactive.load_state(ROOM)
+        check("a row from before the ages reads as subjects",
+              state.subjects, ["the old thing", "the other"])
+        check("and reads as old, so it can be said again",
+              state.subject_stamps, [0.0, 0.0])
 
         # Only what changed is written, so a room that is behaving itself
         # does not make a request per field for every message.

@@ -195,7 +195,7 @@ class ChannelState:
                  "day", "today", "awaiting_reply", "ignored", "subjects",
                  "hour_stamps", "silenced_until", "language",
                  "language_until", "dirty", "loaded", "last_decision",
-                 "last_decision_at", "reads")
+                 "last_decision_at", "reads", "subject_stamps")
 
     def __init__(self):
         self.last_human = 0.0
@@ -234,6 +234,11 @@ class ChannelState:
         # this is the short list so the moment decision is not sent back
         # to the same story an hour later.
         self.reads: list[str] = []
+        # When each of the subjects was last brought up. A subject is
+        # retired for a while, not for ever: a room that has been quiet
+        # for hours has run out of new things, and a bot that has said
+        # everything once is not a bot that should say nothing for ever.
+        self.subject_stamps: list[float] = []
 
 
 STATE: dict[str, ChannelState] = {}
@@ -265,9 +270,9 @@ def state_for(channel_id: str) -> ChannelState:
 # It is a setting, not a memory - it is never read into a prompt, so it
 # cannot become something the model knows about the people.
 
-_STATE_FIELDS = ("last_proactive", "ignored", "subjects", "hour_stamps",
-                 "silenced_until", "language", "language_until", "day",
-                 "today", "awaiting_reply", "last_decision",
+_STATE_FIELDS = ("last_proactive", "ignored", "subjects", "subject_stamps",
+                 "hour_stamps", "silenced_until", "language", "language_until",
+                 "day", "today", "awaiting_reply", "last_decision",
                  "last_decision_at")
 
 
@@ -276,7 +281,9 @@ def _state_fields(state: ChannelState) -> dict:
     return {
         "last_proactive": str(state.last_proactive or 0.0),
         "ignored": str(state.ignored),
-        "subjects": " | ".join(state.subjects),
+        "subjects": " | ".join(
+            f"{s}@{t:.0f}" for s, t in
+            zip(state.subjects, state.subject_stamps)),
         "hour_stamps": " ".join(str(int(t)) for t in state.hour_stamps),
         "silenced_until": str(state.silenced_until or 0.0),
         "language": state.language or "",
@@ -315,8 +322,25 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
     state.last_decision = (fields.get("last_decision") or "").strip()
     state.last_decision_at = _number("last_decision_at")
 
-    subjects = [s.strip() for s in (fields.get("subjects") or "").split("|")]
-    state.subjects = [s for s in subjects if s][-SUBJECT_MEMORY:]
+    entries = [s.strip() for s in (fields.get("subjects") or "").split("|")]
+    # An entry written before the stamps is a subject with no known age,
+    # which is treated as old enough to say again.
+    subjects, stamps = [], []
+    for entry in entries:
+        if not entry:
+            continue
+        subject, _, stamp = entry.rpartition("@")
+        if subject and stamp:
+            try:
+                stamps.append(float(stamp))
+                subjects.append(subject)
+                continue
+            except ValueError:
+                pass
+        subjects.append(entry)
+        stamps.append(0.0)
+    state.subjects = subjects[-SUBJECT_MEMORY:]
+    state.subject_stamps = stamps[-SUBJECT_MEMORY:]
 
     stamps = []
     for part in (fields.get("hour_stamps") or "").split():
@@ -423,11 +447,18 @@ def note_subject(channel_id: str, subject: str) -> None:
     if not subject:
         return
     state = state_for(channel_id)
-    state.subjects = [s for s in state.subjects
-                      if s.lower() != subject.lower()]
+    # A subject said again is not a second subject: it moves to the front
+    # with a new stamp, which also retires it again.
+    keep = [i for i, s in enumerate(state.subjects)
+            if s.lower() != subject.lower()]
+    state.subjects = [state.subjects[i] for i in keep]
+    state.subject_stamps = [state.subject_stamps[i] for i in keep]
     state.subjects.append(subject)
+    state.subject_stamps.append(time.time())
     del state.subjects[:-SUBJECT_MEMORY]
+    del state.subject_stamps[:-SUBJECT_MEMORY]
     _changed(state, "subjects")
+    _changed(state, "subject_stamps")
 
 
 def note_proactive(channel_id: str, when: float | None = None) -> None:
@@ -959,6 +990,11 @@ SUBJECT_MEMORY = 6
 # memory than three.
 READ_MEMORY = 6
 
+# How long a subject is retired before she may say it again. Six hours:
+# long enough that the same remark is not back before lunch, short
+# enough that a quiet room is not silent for ever.
+SUBJECT_REST_SECONDS = 6 * 3600
+
 _SUBJECT_STOP = {
     "news", "story", "thing", "things", "talk", "update", "article",
     "report", "latest", "today", "connection", "asset", "stuff",
@@ -978,6 +1014,28 @@ def _subject_words(text: str) -> set:
     the line, not by the words it used to describe itself.
     """
     return topic_words(text)
+
+
+def _rested_subjects(subjects, stamps, now: float) -> set:
+    """Which of these subjects have been quiet long enough to say again.
+
+    A subject is retired for a while, not for ever. Six subjects and a
+    room that has stopped talking is a bot with nothing to say, and the
+    live room sat on "nothing worth saying" every minute for two hours
+    with a full window and nothing new in the feed - which is the cap
+    doing the wrong job.
+
+    `subjects` and `stamps` are parallel: the subject at one index was
+    said at the stamp at the same index. A subject with no stamp was
+    stored before this existed and is treated as old enough.
+    """
+    if len(stamps) != len(subjects):
+        return set(subjects)
+    rested = set()
+    for subject, stamp in zip(subjects, stamps):
+        if now - float(stamp) >= SUBJECT_REST_SECONDS:
+            rested.add(subject)
+    return rested
 
 
 def _same_subject(new: str, used) -> bool:
@@ -1078,7 +1136,8 @@ async def _same_remark(line: str, said_before, bot_name: str = "Lain") -> str:
 
 async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                         lines, now: float, news=None,
-                        idle_minutes=None, subjects=(), avoid: str = "") -> tuple[str, str, str]:
+                        idle_minutes=None, subjects=(), avoid: str = "",
+                        stamps=()) -> tuple[str, str, str]:
     """Does the bot have something it wants to say?
 
     The small model reads the room and answers with one of the three
@@ -1101,7 +1160,8 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
     context = _context_text(channel_name=channel_name, people=people,
                              lines=lines, now=now, news=news,
                              idle_minutes=idle_minutes,
-                             subjects=subjects)
+                             subjects=subjects,
+                             stamps=stamps)
     prompt = MOMENT_PROMPT.format(bot_name=bot_name, people=people,
                                    context=context)
     used = [str(s).strip() for s in (subjects or []) if str(s).strip()]
@@ -1164,7 +1224,8 @@ def _balanced(lines, humans: int = 8, own: int = 2):
 
 
 def _context_text(*, channel_name: str, people: str, lines, now: float,
-                  news=None, idle_minutes=None, subjects=()) -> str:
+                  news=None, idle_minutes=None, subjects=(),
+                  stamps=()) -> str:
     """The structured context the moment-decision reads."""
     recent = _balanced(lines)
     body = [
@@ -1193,12 +1254,28 @@ def _context_text(*, channel_name: str, people: str, lines, now: float,
     # she keeps coming back to, night after night. Saying it again in
     # different words is still the same remark.
     used = [str(s).strip() for s in (subjects or []) if str(s).strip()]
-    if used:
+    rested_set = _rested_subjects(used, stamps, now)
+    fresh = [s for s in used if s not in rested_set]
+    rested = [s for s in used if s in rested_set]
+    if fresh:
         body.append("")
         body.append("Subjects you have already brought up in this room "
                     "(pick a different one - a new angle on the same "
                     "subject is still the same subject):")
-        for subject in used[-SUBJECT_MEMORY:]:
+        for subject in fresh[-SUBJECT_MEMORY:]:
+            body.append(f"- {subject[:120]}")
+    if rested:
+        # The subjects she said a while ago are hers again. A room that
+        # has been quiet for hours has run out of new things, and a bot
+        # that has said everything once is not a bot that should be
+        # silent for ever - that is how the live room ended up with the
+        # decision "nothing worth saying" every minute for two hours,
+        # with a full window and nothing new in the feed.
+        body.append("")
+        body.append("Subjects you have not brought up for a while - you "
+                    "may return to one of these if there is nothing new "
+                    "to say:")
+        for subject in rested[-SUBJECT_MEMORY:]:
             body.append(f"- {subject[:120]}")
 
     body.append("What has been said, oldest first:")
@@ -1601,6 +1678,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         news=news,
         idle_minutes=idle_minutes,
         subjects=state.subjects,
+        stamps=state.subject_stamps,
     )
     if not kind:
         print(f"proactive: staying quiet in {channel_id} - nothing worth saying")
@@ -1715,6 +1793,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
             idle_minutes=idle_minutes,
             subjects=list(state.subjects) + [target],
             avoid=first_line,
+            stamps=list(state.subject_stamps)
+            + [time.time()],
         )
         if not kind2:
             print(f"proactive: nothing else worth saying in {channel_id} - "
