@@ -1988,7 +1988,16 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
 
     # The reasoning is what makes a reply slow, and a passing remark does
     # not need it. Everything else gets the full treatment.
-    thinking = shape != "aside"
+    #
+    # The shape is asked from the scanner, and the scanner does not
+    # always give one - `Q5` came back for eleven of twenty answers in
+    # the real room, which is a decision with a digit that is not a
+    # shape. Written as "not aside", an empty shape is *thinking*, so
+    # every one of those turns paid for reasoning it did not need and
+    # got the long-reply treatment for a one-line remark. Written as
+    # "one of the two that want it", an absent shape is what a missing
+    # answer should be: the small one.
+    thinking = shape in ("question", "deep")
 
     # If the question depends on the world as it is now, remind the model to
     # source and verify before answering. Cheap to add, and it stops the model

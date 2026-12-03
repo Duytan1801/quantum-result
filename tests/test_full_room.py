@@ -356,6 +356,54 @@ def test_tool_arguments_are_validated():
                "extra" in kept)
 
 
+
+def test_a_shape_the_scanner_did_not_give():
+    print()
+    print("=" * 70)
+    print("A SHAPE THE SCANNER DID NOT GIVE")
+    print("=" * 70)
+
+    # The scanner answers with two characters: a decision and a shape.
+    # It does not always give the second one - `Q5` came back for eleven
+    # of twenty answers in the real room, which is a decision with a
+    # digit that is not a shape.
+    #
+    # Leaving it empty is not harmless: in agent.py an empty shape is
+    # not "aside", so the turn is a thinking one, the one-line note is
+    # never added, and a remark gets a paragraph written about it.
+    from presence import _parse_verdict
+
+    # The verdicts the room actually produces.
+    for verdict, want_decision, want_shape in (
+            ("Q1", "quiet", "aside"),
+            ("A3", "answer", "deep"),
+            ("A1", "answer", "aside"),
+            ("W1", "wait", "aside"),
+            # A decision with a digit that is not a shape.
+            ("Q5", "quiet", "aside"),
+            ("A5", "answer", "aside"),
+    ):
+        decision, shape = _parse_verdict(verdict)
+        check(f"{verdict!r} reads as a decision and a shape",
+              (decision, shape), (want_decision, want_shape))
+
+    # Nothing usable is still nothing.
+    decision, _shape = _parse_verdict("")
+    check("nothing gives nothing", decision, None)
+
+    # And the reply's shape is the one that wants reasoning, not "not
+    # aside" - so a shape that was never given is the small reply.
+    import inspect
+
+    import agent
+    source = inspect.getsource(agent.get_nvidia_response_full)
+    check_true("reasoning is for the two shapes that ask for it",
+               'thinking = shape in ("question", "deep")' in source)
+    # The old form made an absent shape a thinking turn.
+    check_true("not the old form, which made no shape a thinking turn",
+               'shape != "aside"' not in source)
+
+
 async def run_tests():
     test_tool_machinery()
     test_silence()
@@ -364,6 +412,7 @@ async def run_tests():
     test_the_voice_does_not_have_tics()
     await test_the_priority_of_an_interruption()
     test_tool_arguments_are_validated()
+    test_a_shape_the_scanner_did_not_give()
 
     print()
     print("=" * 70)

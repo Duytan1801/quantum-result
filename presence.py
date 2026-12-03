@@ -448,9 +448,19 @@ def _parse_verdict(content: str) -> tuple[str | None, str]:
     "quiet"; None means the answer was not usable - and then the bot
     stays quiet, because a bot that cannot tell is better quiet than
     wrong.
+
+    The shape is the second character, and it is 1, 2 or 3. The model
+    does not always agree: measured over the real room, `Q5` came back
+    for eleven of twenty answers - a decision with a digit that is not
+    a shape. Leaving the shape empty is not harmless: in agent.py an
+    empty shape is not "aside", so the turn is a *thinking* one, the
+    one-line note is never added, and a remark gets a paragraph. So an
+    unrecognised shape is the smallest reply rather than no shape at
+    all - a shape that was not given should not become a big one.
     """
     decision = None
     shape = ""
+    saw_a_shape_digit = False
     for char in (content or "").strip():
         upper = char.upper()
         if decision is None and upper in DECISIONS:
@@ -458,6 +468,9 @@ def _parse_verdict(content: str) -> tuple[str | None, str]:
             continue
         if not shape and char in SHAPES:
             shape = SHAPES[char]
+            saw_a_shape_digit = True
+    if decision is not None and not saw_a_shape_digit:
+        shape = "aside"
     return decision, shape
 
 

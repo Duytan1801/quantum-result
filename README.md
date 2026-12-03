@@ -384,6 +384,26 @@ again…` — and it goes back **beside** the result, not instead of it, so the
 arguments still run and the model can correct on the next step. That is
 the retry, done as a message rather than as an exception.
 
+### The shape the scanner did not give
+
+The scanner answers with two characters — a decision (A/W/Q) and a shape
+(1 aside, 2 question, 3 deep). It does not always give the second one.
+Measured over the real room, **11 of 20 answers came back as `Q5`** — a
+decision with a digit that is not a shape.
+
+Leaving it empty is not harmless. In `agent.py` reasoning was switched on
+as `shape != "aside"`, so **an empty shape was a thinking turn**: every
+one of those answers paid for reasoning it did not need, the one-line
+note was never added, and a remark got a paragraph. The length failure
+the room complains about, caused by a digit.
+
+Two small changes, both deterministic:
+
+- an unrecognised shape is the **smallest** reply rather than no shape at
+  all — a shape that was not given should not become a big one;
+- reasoning is for the two shapes that actually ask for it,
+  `shape in ("question", "deep")`.
+
 ### The holes in the room's memory
 
 The names were only half the problem. The bigger one was that the room's
