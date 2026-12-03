@@ -205,11 +205,50 @@ async def test_the_room_is_read_whole():
     check("the window is the size it was asked for", len(window), 5)
 
 
+def test_the_voice_does_not_have_tics():
+    print()
+    print("=" * 70)
+    print("THE VOICE DOES NOT HAVE TICS")
+    print("=" * 70)
+
+    # Read off the room's own log. Two things in the last fifty-two of
+    # the bot's messages are what make it read as a machine: the same
+    # emoji on the end of ten of them, and one line that called her
+    # 'jade_m8' - her Discord handle - in a room where everybody says
+    # 'em'.
+    from prompts import build_system_prompt
+
+    prompt = build_system_prompt(
+        {}, "", shared=True,
+        roster=[{"id": "909453181916938301", "name": "jade_m8",
+                 "plain": "jade_m8"}],
+        bot_name="Lain", bot_aliases=("lain2",))
+
+    check_true("the prompt says one emoji repeated is a tic",
+               "One emoji repeated is a tic" in prompt)
+    check_true("and to drop it rather than sign every line with it",
+               "drop it" in prompt)
+    check_true("the prompt says never to write somebody's handle",
+               "Never write somebody's Discord handle" in prompt)
+    check_true("and that the room's word is what to use instead",
+               "em sao thế" in prompt)
+
+    # And the older rule it sits beside is still there - the new ones
+    # are additions to a voice that already said most of this, not a
+    # replacement for it.
+    check_true("the older no-emoji-spam rule is still there",
+               "no emoji spam" in prompt)
+    check_true("and the rule about not using their name every reply",
+               "Calling somebody by name each time you speak to them is "
+               "a tic" in prompt)
+
+
 async def run_tests():
     test_tool_machinery()
     test_silence()
     test_prompt()
     await test_the_room_is_read_whole()
+    test_the_voice_does_not_have_tics()
 
     print()
     print("=" * 70)

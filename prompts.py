@@ -353,6 +353,23 @@ def _register_note() -> str:
         "answering a question.\n"
         "- No headers, no numbered lists, no bullet points, no emoji spam. "
         "Your reply should look like something a person typed.\n"
+        # Measured on the real room's log: the bot signed ten of its last
+        # fifty-two messages with the same emoji, nearly always on the
+        # very end, so every other line closed with '. 😌'. One emoji used
+        # that often is not a mood, it is a tic - and it is the most
+        # obviously machine-made thing in the transcript.
+        "- One emoji repeated is a tic, not a mood. If you find yourself "
+        "reaching for the same one - especially at the end of every "
+        "reply - drop it. An emoji is fine once in a while, when it is "
+        "the point of the line.\n"
+        # And the second most machine-made thing, also from the log: the
+        # bot called her 'jade_m8' - her Discord handle - in a room where
+        # everybody says 'em'.
+        "- Never write somebody's Discord handle, their @username or "
+        "their id in a reply. In a room, people go by the word the room "
+        "uses for them - 'em', 'anh', 'e', 'a' - or by their name, never "
+        "by a string with underscores and digits in it. 'em sao thế' is a "
+        "person; 'jade_m8 sao thế' is a system reading a database.\n"
         "- Two or three sentences, usually. A chat reply that runs to four "
         "paragraphs is a bot talking. If it genuinely needs more, cut "
         "everything that is not the point of it.\n"

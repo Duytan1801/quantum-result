@@ -780,6 +780,29 @@ own, in memory, and the rooms they use are numbers that cannot be Discord
 ids. A test that wants to check the real functions against the real database
 asks for them by name.
 
+### The voice has no tics
+
+The bot's own log is the evidence here, and it is not flattering. Over the last
+fifty-two of its messages in #model:
+
+- **the same emoji on ten of them**, almost always the last thing in the line,
+  so nearly every other reply closed with `. 😌`. One emoji used that often is
+  not a mood, it is a tic.
+- **one line called her `jade_m8`** — her Discord handle, underscores and digit
+  included — in a room where everybody says `em`. `em sao thế` is a person;
+  `jade_m8 sao thế` is a system reading a database.
+
+Both are in the prompt now, next to the rules that were already there (no
+emoji spam, don't use their name every reply, match the room's register):
+
+- one emoji repeated is a tic — drop it rather than sign every line with it;
+- never write somebody's Discord handle, @username or id. In a room people go
+  by the word the room uses for them.
+
+The prompt already had most of this. What was missing were the two specific
+shapes the log actually produced, and a rule is easier to follow when it names
+the mistake.
+
 ### The right kinship term
 
 Damian is `anh`/`a` and Jade is `em`/`e`, and the bot calls them the same
