@@ -384,6 +384,23 @@ again…` — and it goes back **beside** the result, not instead of it, so the
 arguments still run and the model can correct on the next step. That is
 the retry, done as a message rather than as an exception.
 
+### The raw answers, read deliberately
+
+The Q5 defect was found by reading the scanner's *raw* answer rather than
+the parsed one. Done systematically — seventeen real messages, every
+character of the raw answer checked against what survived — the result is
+clean: **the only dropped character in the whole set is `5`, eleven times,
+and it is the same eleven as the shape slot.** There is no second
+silent-drop defect of that kind, which is a negative result worth having
+rather than a gap.
+
+And the risk the fix carried was checked too: mapping an absent shape to
+`aside` would under-serve a real job if a deep request ever arrived with no
+shape. Measured on the room's real deep requests: **9 of 10 arrive as `A3`
+(deep)**, and the tenth was a message the scanner wanted to stay quiet on.
+No real job arrives without a shape, so the default is safe in both
+directions.
+
 ### A subject is retired for a while, not for ever
 
 The live room sat on `QUIET - nothing worth saying` every minute for two
@@ -405,6 +422,24 @@ rested subjects as available and `_same_subject` then refused every one of
 them, so the room stayed mute with a list of things it was allowed to say
 and a rule saying it could not say them. The repeat check now sees only
 the fresh subjects.
+
+### The rest floor is a nudge, the line check is the judgement
+
+Once the room was un-muted it produced one more line, and then the
+decision read `dropped - it repeats what was already said` — the bot had
+decided to speak, written something, and the repeat check had refused it.
+
+That division is deliberate and worth writing down, because it is what
+lets the rest floor be short. The clock says a subject *may* be said
+again; the check that reads the actual lines says whether this instance
+of it is a repeat. So the two do not agree by design: a rested subject
+can be attempted, attempted as a repeat, and the answer is dropped — which
+is the correct outcome, and the reason the live sample of unprompted lines
+holds its record rather than growing with junk.
+
+Measured on the live room: the bot tried after the un-mute, the line was a
+repeat, nothing was posted, and the record stayed at **0 template openers,
+0 lines ending in `lol`, 0 partner moves**.
 
 ### The shape the scanner did not give
 
