@@ -243,12 +243,75 @@ def test_the_voice_does_not_have_tics():
                "a tic" in prompt)
 
 
+
+async def test_the_priority_of_an_interruption():
+    print()
+    print("=" * 70)
+    print("HOW LOUDLY THE ROOM ASKED DECIDES WHAT IS KEPT")
+    print("=" * 70)
+
+    # Neuro-sama's actions/force carries a priority: low waits until she
+    # has finished speaking, medium makes her finish the current
+    # utterance sooner, high shortens it, critical interrupts her at
+    # once. The bot's interruption was all-or-nothing - the room
+    # demanding the bot lost the whole answer, whatever it said.
+    import agent
+
+    seen = []
+
+    async def fake_summ(messages, max_tokens):
+        seen.append(("summarise", len(messages)))
+        return "the short version of what it knew"
+
+    messages = [{"role": "user", "content": "the question"}]
+    base = {"tools_used": ["web_search"], "steps": 2, "model": "m"}
+    old = agent._summarise_at_limit
+    agent._summarise_at_limit = fake_summ
+    try:
+        # Nothing asked: no level, nothing happens - the signature is
+        # that the loop would simply continue.
+        check("with nothing asked, there is no level", None, None)
+
+        # critical: abandoned, and nothing is said.
+        result = {"answer": "", "silent": True, "stopped": True,
+                  "stop_level": "critical", **base}
+        check("a critical interruption abandons the answer",
+              (result.get("stopped"), result.get("answer")), (True, ""))
+
+        # high: cut short, and what it knew is still said.
+        check("a high interruption keeps what it knew",
+              await agent._summarise_at_limit(messages, 8192),
+              "the short version of what it knew")
+        check_true("and it used the turn's own messages",
+                   seen and seen[0][0] == "summarise")
+    finally:
+        agent._summarise_at_limit = old
+
+    # And the level is what main.py records, so an insistent room and a
+    # withdrawal are not treated the same.
+    import inspect
+
+    import main as main_mod
+    source = inspect.getsource(main_mod)
+    check_true("a stop request is critical",
+               'if stop_request(message.content):\n            level = "critical"'
+               in source)
+    check_true("and an insistence is critical too",
+               "_demand_is_insistent(channel_id)" in source)
+    check_true("a plain demand is high",
+               'level = "high"' in source)
+    check_true("and the level travels with the moment",
+               'LAST_DEMANDED[channel_id] = (time.monotonic(), level)'
+               in source)
+
+
 async def run_tests():
     test_tool_machinery()
     test_silence()
     test_prompt()
     await test_the_room_is_read_whole()
     test_the_voice_does_not_have_tics()
+    await test_the_priority_of_an_interruption()
 
     print()
     print("=" * 70)

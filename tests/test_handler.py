@@ -458,8 +458,14 @@ async def main_probe():
     stop = AGENT_STOP[0]
     check_true("a demand from before the turn does not stop it",
                not stop())
-    main.LAST_DEMANDED[CHANNEL_ID] = time.monotonic() + 1
+    now = time.monotonic()
+    # A demand is (the moment, how loudly). Only the moment decides
+    # whether the turn is stale; the level decides what is kept.
+    main.LAST_DEMANDED[CHANNEL_ID] = (now + 1, "high")
     check_true("a demand from while it was writing stops it", stop())
+    check_true("and the level comes back with it", stop() == "high")
+    main.LAST_DEMANDED[CHANNEL_ID] = (now + 1, "critical")
+    check_true("a stop request comes back as critical", stop() == "critical")
     main.LAST_DEMANDED.pop(CHANNEL_ID, None)
     check_true("and once the room is quiet it is quiet again", not stop())
 

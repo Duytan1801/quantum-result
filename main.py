@@ -157,23 +157,43 @@ NEWS_STATUS: dict = {}
 # guild cache is empty until Discord sends a GUILD_CREATE, and a quiet
 # room never triggers one - so this is what keeps the tick able to read
 # a room nobody has spoken in since the last deploy.
+# When somebody last wanted the bot, in each channel, and how loudly:
+# (the moment, the level). A turn that is already writing an answer
+# checks it once per step - if somebody has demanded the bot since the
+# turn started, the answer it was writing is thrown away and the new
+# message gets the turn instead.
+#
+# This is the bot's version of Neuro-sama's `speech/started` and the
+# `priority` on her actions/force: while somebody is speaking she does
+# not start talking, and if she was mid-response she stops. The room
+# complained that it kept talking over them - "stop ur gibbering" - and
+# a turn in flight always wrote its whole answer, because nothing was
+# connected to the hooks that already existed.
+LAST_DEMANDED: dict[str, tuple[float, str]] = {}
+
+# Channels the cache did not have, fetched from the API instead. The
+# guild cache is empty until Discord sends a GUILD_CREATE, and a quiet
+# room never triggers one - so this is what keeps the tick able to read
+# a room nobody has spoken in since the last deploy.
 CHANNELS_BY_ID: dict[str, object] = {}
 
 ROOM_MODELS: dict[str, tuple[float, str]] = {}
 
-# When somebody last wanted the bot, in each channel. A turn that is
-# already writing an answer checks it once per step: if somebody has
-# demanded the bot since the turn started, the answer it was writing is
-# thrown away and the new message gets the turn instead.
-#
-# This is the bot's version of Neuro-sama's `speech/started` and
-# `priority: critical`: while somebody is speaking she does not start
-# talking, and if she was mid-response she stops. The room complained
-# that it kept talking over them - "stop ur gibbering" - and a turn in
-# flight always wrote its whole answer, because nothing was connected to
-# the hooks that already existed.
-LAST_DEMANDED: dict[str, float] = {}
 ROOM_MODEL_TTL = 60.0
+
+
+async def _demand_is_insistent(channel_id: str, seconds: float = 90.0) -> bool:
+    """Has somebody asked the bot again while it is still writing?
+
+    One mention is a request. Two, close together, is somebody who has
+    been ignored - and a turn in flight that treats the second like the
+    first is a bot that keeps talking while being shouted at.
+    """
+    seen = LAST_DEMANDED.get(channel_id)
+    if not seen:
+        return False
+    when, _level = seen
+    return (time.monotonic() - when) < seconds
 
 
 async def _room_model(channel_id: str) -> str:
@@ -2184,7 +2204,30 @@ async def on_message(message):
     except Exception:
         wants_bot = mentioned or is_dm or _answers_the_bot(message)
     if wants_bot:
-        LAST_DEMANDED[channel_id] = time.monotonic()
+        # How loudly the room is asking, because a room that mentions
+        # the bot and a room that tells it to stop are not the same
+        # emergency. This is Neuro-sama's actions/force priority, and
+        # it decides whether a turn in flight is abandoned outright or
+        # finishes short:
+        #
+        #   critical - abandon, and the new message gets the turn
+        #   high     - finish the utterance soon: keep what the turn
+        #              already knows and answer briefly
+        #   low      - nothing: the turn completes and they queue
+        #
+        # "stop ur gibbering" is critical - that is the room withdrawing.
+        # A mention while the bot is mid-answer is high: they want it
+        # now, but it already knows something.
+        if stop_request(message.content):
+            level = "critical"
+        elif _demand_is_insistent(channel_id):
+            # Somebody who has asked once already and is asking again
+            # while the bot is still writing is not a request, it is an
+            # insistence. Abandon.
+            level = "critical"
+        else:
+            level = "high"
+        LAST_DEMANDED[channel_id] = (time.monotonic(), level)
 
     # Somebody said something. The proactive tick needs to know when the
     # room was last alive, and this is the exact moment - the tick's own
@@ -2492,14 +2535,22 @@ async def on_message(message):
                 except Exception:
                     room_language = ""
 
-                # The room as it was when this turn started. If somebody
-                # demands the bot before the answer is written, this turn
-                # is stale and stops - the message that did it will be
-                # answered on its own turn, which is what they wanted.
-                started_at = LAST_DEMANDED.get(channel_id, 0.0)
+                # The room as it was when this turn started, and how loudly
+                # somebody has asked it since. If somebody has demanded
+                # the bot while this answer was being written, the turn
+                # stops - and *how* it stops is the level, not a
+                # yes-or-no: a room that told it to stop loses the answer
+                # entirely, and a room that asked a quick question while
+                # it was mid-reply gets the short version of what it
+                # already knew.
+                started_at, _ = (LAST_DEMANDED.get(channel_id)
+                                 or (0.0, ""))
 
                 def _the_room_moved_on(started_at=started_at):
-                    return LAST_DEMANDED.get(channel_id, 0.0) > started_at
+                    seen = LAST_DEMANDED.get(channel_id)
+                    if seen and seen[0] > started_at:
+                        return seen[1]
+                    return ""
 
                 result = await get_nvidia_response_full(
                     message.author.id,

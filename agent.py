@@ -1020,8 +1020,33 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
         # The writer is asked once per step, which is often enough to stop
         # before the send and late enough that the work it had already done
         # is worth keeping.
-        if should_stop is not None and should_stop():
-            logger.info("the turn was stopped: the room moved on")
+        # The room moved on while this turn was writing.
+        #
+        # Neuro-sama has `speech/started` and the `priority` on her
+        # actions/force: while somebody is speaking she does not start
+        # talking, and if she was mid-response she stops - *how soon* is
+        # the priority. The bot had the hooks for the same thing -
+        # `on_step` is called every step, and every message records how
+        # loudly the room asked - and nothing connected them, so a turn
+        # in flight always wrote its whole answer, even after the room
+        # had moved on to something else.
+        #
+        # The writer is asked once per step, which is often enough to stop
+        # before the send and late enough that the work it had already done
+        # is worth keeping.
+        #
+        # And the level says what is kept:
+        #
+        #   critical - the answer is thrown away and the new message gets
+        #              the turn. "stop ur gibbering" is the room
+        #              withdrawing, and a reply to that is the complaint.
+        #   high     - finish the utterance soon: the turn stops here and
+        #              what it already knows is said briefly, rather than
+        #              the full answer it was building.
+        #   ""       - nothing: the turn completes and they queue.
+        level = should_stop() if should_stop is not None else ""
+        if level == "critical":
+            logger.info("the turn was abandoned: the room demanded it")
             return {
                 "answer": "",
                 "tools_used": tools_used,
@@ -1029,6 +1054,21 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
                 "model": used_model,
                 "silent": True,
                 "stopped": True,
+                "stop_level": "critical",
+            }
+        if level == "high":
+            logger.info("the turn was cut short: the room asked for it now")
+            # Not thrown away - cut short. The steps it took already know
+            # something, so they are gathered into one line, the same call
+            # the step-limit uses, and the answer is that instead of the
+            # full thing it was building.
+            answer = await _summarise_at_limit(messages, max_tokens)
+            return {
+                "answer": answer or "",
+                "tools_used": tools_used,
+                "steps": step_count,
+                "model": used_model,
+                "stop_level": "high",
             }
         if step_count >= max_steps:
             if channel:
