@@ -524,6 +524,190 @@ def discord_allowed_mentions(to_id: str):
         roles=False, everyone=False, replied_user=False)
 
 
+async def test_once():
+    print()
+    print("=" * 70)
+    print("A MESSAGE THAT GOES OUT ONCE")
+    print("=" * 70)
+
+    # Every schedule used to repeat. A one-off reminder meant setting
+    # something and then remembering to clear it, which is not a thing
+    # anybody should have to do.
+    parsed = schedule_module.parse("14:30 once to jade: nhắc em đi học")
+    check("the time is read", (parsed["hour"], parsed["minute"]), (14, 30))
+    check("it is a one-time message", parsed["once"], True)
+    check("and it has no days", parsed["days"], [])
+    check("the message is still the message", parsed["message"],
+          "nhắc em đi học")
+
+    # Every spelling of the same thing.
+    for words in ("once", "one time", "one-time", "onetime", "just once",
+                  "1 time"):
+        got = schedule_module.parse(f"14:30 {words} to jade: hi")
+        check(f"{words!r} is a one-time message", got["once"], True)
+
+    # A room, the same way a repeating one takes it.
+    got = schedule_module.parse("14:30 once to jade: go in #model")
+    check("a one-time message can be posted in a room", got["where"], "channel")
+    check("and the room is read", got["channel"], "model")
+    check("and the message has the room taken out of it", got["message"], "go")
+
+    # A repeating schedule is untouched by any of this.
+    for text, want in (("8:00 daily to jade: hi", False),
+                       ("20:00 weekdays to jade: hi", False),
+                       ("9:30 mon,wed to jade: hi", False)):
+        check(f"{text[:18]!r} still repeats",
+              schedule_module.parse(text)["once"], False)
+
+    # When it goes out, across a day. Set for 14:30 at eleven in the
+    # morning it fires that afternoon; set at quarter past it fires
+    # tomorrow, because 14:30 has already been today.
+    when = datetime(2026, 12, 3, 14, 30, tzinfo=schedule_module.VIETNAM)
+    once = {"hour": 14, "minute": 30, "once": True, "days": []}
+
+    check("it goes out at the time",
+          schedule_module.is_due(once,
+                                 when.replace(hour=14, minute=30)), True)
+    check("it does not go out before it",
+          schedule_module.is_due(once,
+                                 when.replace(hour=11, minute=0)), False)
+    check("the grace window still covers a deploy",
+          schedule_module.is_due(once,
+                                 when.replace(hour=14, minute=33)), True)
+    check("but not an hour later",
+          schedule_module.is_due(once,
+                                 when.replace(hour=16, minute=0)), False)
+    check("and not once the time has already been today",
+          schedule_module.is_due(once,
+                                 when.replace(hour=15, minute=15)), False)
+
+    # And it says so.
+    check("it is shown as a one-time message",
+          schedule_module.format_days(once), "once")
+    line = schedule_module.describe(dict(once, to_name="jade_m8",
+                                         message="nhắc em đi học"))
+    check_true("the listing says it goes once",
+               "once" in line and "nhắc em" in line)
+
+    print()
+    print("A ONE-TIME MESSAGE REMOVES ITSELF")
+    print("=" * 70)
+
+    # The point of "once" is that it does not come back tomorrow. A row
+    # left behind with a fired mark on it is a row somebody has to
+    # remember to clear - which is the thing once is for.
+
+    stored = {}
+    deleted = []
+
+    async def fake_set(schedule_id, fields):
+        stored.setdefault(schedule_id, {}).update(
+            {k: ("" if v is None else str(v)) for k, v in fields.items()})
+
+    async def fake_get(schedule_id):
+        return dict(stored.get(schedule_id, {}))
+
+    async def fake_list():
+        return [{"id": key, **value} for key, value in stored.items()]
+
+    async def fake_delete(schedule_id):
+        deleted.append(schedule_id)
+        stored.pop(schedule_id, None)
+
+    old = (storage.db_set_schedule, storage.db_get_schedule,
+           storage.db_list_schedules, storage.db_delete_schedule,
+           storage._schedule_id)
+    storage.db_set_schedule = fake_set
+    storage.db_get_schedule = fake_get
+    storage.db_list_schedules = fake_list
+    storage.db_delete_schedule = fake_delete
+
+    try:
+        # The command stores it, once flag and all.
+        callback = main_module.schedule_cmd.callback
+        ctx = FakeCtx()
+        await callback(ctx, argument="14:30 once to jade: one-off reminder")
+        check("it is stored", len(stored), 1)
+        row = list(stored.values())[0]
+        check("with the once flag on it", row["once"], "1")
+        check("and no days", row["days"], "")
+        check_true("and it says so back",
+                   "once" in ctx.sent[0] or "14:30" in ctx.sent[0])
+
+        # The tick: now is the time.
+        sent = []
+
+        async def fake_send(schedule):
+            sent.append(schedule)
+            return "sent privately"
+
+        old_send = main_module._send_scheduled
+        main_module._send_scheduled = fake_send
+        try:
+            real_now = schedule_module.now_vietnam
+            schedule_module.now_vietnam = lambda: when.replace(hour=14, minute=30)
+            try:
+                count = await main_module._schedules_once()
+                check("it went out", count, 1)
+                check("and it was sent once", len(sent), 1)
+
+                # The tick runs every twenty seconds. A repeating
+                # schedule keeps its fired mark; this one is gone.
+                count = await main_module._schedules_once()
+                check("it does not go out again on the next tick",
+                      count, 0)
+                check("and it was not sent twice", len(sent), 1)
+                check_true("and the row is deleted", deleted)
+            finally:
+                schedule_module.now_vietnam = real_now
+        finally:
+            main_module._send_scheduled = old_send
+    finally:
+        (storage.db_set_schedule, storage.db_get_schedule,
+         storage.db_list_schedules, storage.db_delete_schedule,
+         storage._schedule_id) = old
+
+    # A repeating schedule is still marked and kept, not deleted.
+    deleted.clear()
+    stored.clear()
+    storage.db_set_schedule = fake_set
+    storage.db_get_schedule = fake_get
+    storage.db_list_schedules = fake_list
+    storage.db_delete_schedule = fake_delete
+    try:
+        callback = main_module.schedule_cmd.callback
+        ctx = FakeCtx()
+        await callback(ctx, argument="8:00 daily to jade: good morning")
+        check("a daily one is stored", len(stored), 1)
+        check_true("without the once flag", not list(stored.values())[0]["once"])
+
+        sent2 = []
+
+        async def fake_send2(schedule):
+            sent2.append(schedule)
+            return "sent privately"
+
+        old_send = main_module._send_scheduled
+        main_module._send_scheduled = fake_send2
+        try:
+            real_now = schedule_module.now_vietnam
+            schedule_module.now_vietnam = lambda: when.replace(hour=8, minute=0)
+            try:
+                await main_module._schedules_once()
+                check("it went out", len(sent2), 1)
+                check_true("and it is still there", not deleted)
+                check_true("and it carries a fired mark",
+                           list(stored.values())[0]["fired"])
+            finally:
+                schedule_module.now_vietnam = real_now
+        finally:
+            main_module._send_scheduled = old_send
+    finally:
+        (storage.db_set_schedule, storage.db_get_schedule,
+         storage.db_list_schedules, storage.db_delete_schedule,
+         storage._schedule_id) = old
+
+
 async def run_tests():
     test_times()
     test_days()
@@ -532,6 +716,7 @@ async def run_tests():
     test_describe()
     await test_command()
     await test_the_tag()
+    await test_once()
 
     print()
     print("=" * 70)

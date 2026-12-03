@@ -1044,9 +1044,12 @@ SCHEDULE_HELP = (
     "  `!schedule 8:00 daily to jade: good morning`\n"
     "  `!schedule 20:00 weekdays to 909453181916938301: standup at 8`\n"
     "  `!schedule 9:30 mon,wed,fri to jade: ... in #model`\n"
+    "  `!schedule 14:30 once to jade: nhắc em đi học`\n"
     "Times are Vietnam's. A bare hour is a 24-hour one (`20` is eight in "
     "the evening); `8pm` works too.\n"
     "Days: `daily`, `weekdays`, `weekends`, or a list (`mon,tue`).\n"
+    "`once` instead of days - one message, at the next time that comes "
+    "round, and then it deletes itself.\n"
     "It goes to the person privately, unless you say `in #room`, and then "
     "it is posted there. Either way it carries their tag, so it is a "
     "message to them and not just a line from me.\n"
@@ -1063,6 +1066,7 @@ def _schedule_from_row(row: dict) -> dict:
         "hour": int(row.get("hour") or 0),
         "minute": int(row.get("minute") or 0),
         "days": days or list(schedule_module.EVERY_DAY),
+        "once": "1" if row.get("once") else "",
         "to": row.get("to") or "",
         "to_name": row.get("to_name") or "",
         "message": row.get("message") or "",
@@ -1176,6 +1180,7 @@ async def schedule_cmd(ctx, *, argument: str = ""):
         "hour": parsed["hour"],
         "minute": parsed["minute"],
         "days": ",".join(str(d) for d in parsed["days"]),
+        "once": "1" if parsed.get("once") else "",
         "to": to_id,
         "to_name": to_name,
         "message": parsed["message"],
@@ -1873,6 +1878,21 @@ async def _schedules_once() -> int:
             sent += 1
         print(f"schedule: {schedule.get('id')} at "
               f"{schedule_module.format_time(schedule)} -> {outcome}")
+
+        # A one-time schedule is finished. It is not marked, it is
+        # deleted: the whole point of "once" is that it does not come
+        # back tomorrow, and a row that stays behind with a fired mark
+        # on it is a row somebody has to remember to clear.
+        if schedule.get("once") and outcome != "failed":
+            try:
+                from storage import db_delete_schedule
+
+                await db_delete_schedule(schedule["id"])
+                print(f"schedule: {schedule.get('id')} was a one-time "
+                      f"schedule and is now gone")
+            except Exception as exc:
+                print(f"schedule: could not remove {schedule.get('id')}: {exc}")
+            continue
 
         # The mark is written even when the message failed, so a broken
         # schedule does not turn into a message every twenty seconds.

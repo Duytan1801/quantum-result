@@ -67,6 +67,15 @@ _ALIASES = {
     "every weekend": WEEKEND,
 }
 
+# The words for a message that goes out one time and then is gone. The
+# room used to ask for this and could not have it: every schedule
+# repeated, and a one-off reminder meant setting something and then
+# remembering to clear it.
+_ONCE_WORDS = {
+    "once", "one time", "one-time", "onetime", "just once",
+    "this once", "1 time", "a single time", "single time",
+}
+
 # The time, at the start of the left-hand side.
 _TIME = re.compile(
     r"^(?:at\s+|from\s+)?(?P<hour>\d{1,2})"
@@ -181,7 +190,14 @@ def parse(text: str) -> dict:
     rest = left[match.end():].strip()
     if not rest:
         raise ScheduleError("I could not read which days.")
-    days = parse_days(rest)
+    # "once" is not a day: it is a message that goes out one time and
+    # then removes itself, so the day list is empty and the once flag
+    # carries it instead.
+    once = " ".join(rest.lower().split()) in _ONCE_WORDS
+    if once:
+        days: list[int] = []
+    else:
+        days = list(parse_days(rest))
 
     # An optional room, for a message that is posted rather than sent
     # privately. The room is either "#name" or a bare word - a bare
@@ -200,6 +216,7 @@ def parse(text: str) -> dict:
         "hour": hour,
         "minute": minute,
         "days": list(days),
+        "once": once,
         "to": to_part,
         "message": message,
         "where": where,
@@ -216,6 +233,8 @@ def format_time(schedule: dict) -> str:
 
 def format_days(schedule: dict) -> str:
     """The days of a schedule, as they are shown to people."""
+    if schedule.get("once"):
+        return "once"
     days = tuple(schedule.get("days") or EVERY_DAY)
     if tuple(days) == EVERY_DAY:
         return "every day"
@@ -253,8 +272,21 @@ def is_due(schedule: dict, when: datetime | None = None, grace: int = 5) -> bool
     It is there for the deploys: the bot is restarted every time it is
     deployed, and a restart that lands three minutes after the time
     should not lose the message.
+
+    A `once` schedule has no days: it goes off at the next time that
+    clock time comes round, and then it is gone. Set for 14:30 at
+    eleven in the morning it fires that afternoon; set for 14:30 at
+    quarter past it fires tomorrow, because 14:30 has already been
+    today. That is the same rule every other schedule follows, and it is
+    the one that never surprises anybody twice.
     """
     when = when or now_vietnam()
+
+    if schedule.get("once"):
+        target = target_time(schedule, when)
+        delta = (when - target).total_seconds() / 60.0
+        return 0 <= delta <= grace
+
     days = tuple(schedule.get("days") or EVERY_DAY)
     if when.weekday() not in days:
         return False

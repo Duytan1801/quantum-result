@@ -974,6 +974,7 @@ Damian can set a message to go out at a time:
 ```
 !schedule 8:00 daily to jade: chào em, ngủ đi
 !schedule 20:00 weekdays to jade: standup in #model
+!schedule 14:30 once to jade: nhắc em đi học
 !schedule list
 !schedule clear s123
 ```
@@ -986,6 +987,25 @@ The message goes privately to the person unless a room is named, and **it
 carries their tag either way** — in a room so the line is visibly theirs, in
 a DM so the top of a scheduled reminder is a message to them and not just a
 bare line from the bot.
+
+#### Once
+
+Every schedule used to repeat, so a one-off reminder meant setting something
+and then remembering to clear it. `once` is a day specification of its own:
+
+```
+!schedule 14:30 once to jade: nhắc em đi học
+```
+
+It goes out at the next time that clock time comes round, and then **the row
+is deleted** — not marked, deleted. A row left behind with a fired mark on it
+is a row somebody has to remember to clear, which is the whole thing `once`
+exists to avoid. Set for 14:30 at eleven in the morning it fires that
+afternoon; set at quarter past it fires tomorrow, which is the same rule every
+other schedule follows and the one that never surprises anybody twice.
+
+A repeating schedule is untouched by any of this: it still fires once a day,
+still keeps its mark, still has to be cleared by hand.
 
 Who a schedule is for is a fact, not a guess: the command says "to jade", and
 the tag and the ping list are both built from that. The tag is not read back
