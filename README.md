@@ -363,6 +363,27 @@ who is speaking. In a private chat the name is left off: the system prompt
 already says who the bot is talking to, and repeating it on every line of
 somebody's own history is noise.
 
+### A tool call is checked against what it takes
+
+Neuro-sama's API has this as its central safety property: the game
+registers an action with a JSON schema, and the call is the game's job to
+validate — *"you are responsible for validating the JSON and returning an
+unsuccessful action result if it is invalid"*, which makes the whole
+action retry.
+
+The bot carried every tool's schema and used none of them. A payload that
+was not an object became an empty dict, a missing field stayed missing, a
+wrong type stayed wrong — and the tool then ran with what it could
+salvage, which is how a search for nothing becomes a confident answer
+about nothing.
+
+`validate_args` reads the shipped tool table and checks the call against
+what that tool says it takes: required fields, types, enums. What was
+wrong is named — `web_search was called wrong: 'query' is missing. Call it
+again…` — and it goes back **beside** the result, not instead of it, so the
+arguments still run and the model can correct on the next step. That is
+the retry, done as a message rather than as an exception.
+
 ### The holes in the room's memory
 
 The names were only half the problem. The bigger one was that the room's

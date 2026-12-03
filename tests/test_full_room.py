@@ -305,6 +305,57 @@ async def test_the_priority_of_an_interruption():
                in source)
 
 
+
+def test_tool_arguments_are_validated():
+    print()
+    print("=" * 70)
+    print("A TOOL CALL IS CHECKED AGAINST WHAT IT TAKES")
+    print("=" * 70)
+
+    # Neuro-sama's API has this as its central safety property: the game
+    # registers an action with a JSON schema, and "you are responsible
+    # for validating the JSON and returning an unsuccessful action result
+    # if it is invalid". The bot carried every tool's schema and used
+    # none of them - a malformed payload became an empty dict and the
+    # tool ran with what it could salvage.
+    from agent import validate_args
+
+    # A right call is left alone.
+    args, why = validate_args("web_search", {"query": "gold price"})
+    check("a right call is left alone", why, "")
+
+    # What was wrong is named, so the model corrects it.
+    for label, name, bad, wanted in (
+            ("a missing field", "web_search", {}, "query"),
+            ("a wrong type", "web_search",
+             {"query": "x", "count": "lots"}, "whole number"),
+            ("a missing field", "code", {"language": "python"}, "code"),
+    ):
+        _args, why = validate_args(name, bad)
+        check_true(f"{label} is named ({wanted})", wanted in why)
+        check_true("and it says to call it again",
+                   "Call it again" in why or "call it again" in why)
+
+    # Not an object at all.
+    _args, why = validate_args("web_search", "not a dict")
+    check_true("something that is not an object is refused",
+               "object of named arguments" in why)
+
+    # A tool with no schema, and a tool that does not exist: nothing to
+    # check, so nothing is said.
+    check("a tool with no schema says nothing",
+          validate_args("no_such_tool", {"anything": 1})[1], "")
+
+    # And the check never changes what was sent - the args go through
+    # either way. The error is reported beside the result, not instead of
+    # it.
+    same, _why = validate_args("web_search", {"query": "gold"})
+    check("the arguments are not changed", same, {"query": "gold"})
+    kept, _why = validate_args("web_search", {"query": "gold", "extra": 1})
+    check_true("and a field the tool does not take is not an error",
+               "extra" in kept)
+
+
 async def run_tests():
     test_tool_machinery()
     test_silence()
@@ -312,6 +363,7 @@ async def run_tests():
     await test_the_room_is_read_whole()
     test_the_voice_does_not_have_tics()
     await test_the_priority_of_an_interruption()
+    test_tool_arguments_are_validated()
 
     print()
     print("=" * 70)

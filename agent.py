@@ -785,6 +785,98 @@ def repeats_history(answer: str, prior: list) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# The arguments, validated against what the tool said it takes
+# ---------------------------------------------------------------------------
+#
+# Neuro-sama's API has this as its central safety property: the game
+# registers an action with a JSON schema, Neuro's reply is data that
+# *should* match it, and "you are responsible for validating the JSON
+# and returning an unsuccessful action result if it is invalid" - which
+# retries the whole action.
+#
+# The bot had the schemas (the TOOLS table carries every tool's
+# parameters) and did not use them. A malformed payload became `{}`, a
+# missing field stayed missing, a wrong type stayed wrong - and the tool
+# then ran with what it could salvage, which is how a search for nothing
+# becomes a confident answer about nothing.
+_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "number": (int, float),
+    "integer": int,
+    "boolean": bool,
+}
+
+
+def _tool_schema(name: str) -> dict:
+    """The parameters one tool takes, from the shipped tool table."""
+    for entry in TOOLS or ():
+        if not isinstance(entry, dict):
+            continue
+        function = entry.get("function") or {}
+        if str(function.get("name") or "") != str(name):
+            continue
+        return function.get("parameters") or {}
+    return {}
+
+
+def validate_args(name: str, args) -> tuple[dict, str]:
+    """The arguments as the tool's own schema says they must be.
+
+    Returns (args, ""). When they are wrong, the args are passed through
+    anyway and the second value names what was wrong - the error goes
+    back to the model as the tool's result, which is what makes it
+    correct the call on the next step rather than run it broken.
+    """
+    if not isinstance(args, dict):
+        return {}, (f"{name} takes an object of named arguments, and this "
+                    f"was {type(args).__name__}.")
+    schema = _tool_schema(name)
+    if not schema:
+        return args, ""
+    properties = schema.get("properties") or {}
+
+    wrong = []
+    for field in schema.get("required") or ():
+        if field not in args:
+            wrong.append(f"'{field}' is missing")
+    for field, value in args.items():
+        spec = properties.get(field)
+        if not spec or spec.get("type") is None:
+            continue
+        expected = _TYPES.get(str(spec["type"]))
+        if expected is None:
+            continue
+        # A number is a valid integer, and a bool is an int in Python
+        # and not in JSON - neither is worth failing a call over.
+        if spec["type"] == "integer" and isinstance(value, bool):
+            wrong.append(f"'{field}' must be a whole number")
+            continue
+        if spec["type"] == "number" and isinstance(value, bool):
+            wrong.append(f"'{field}' must be a number")
+            continue
+        if expected is int and isinstance(value, float) and value.is_integer():
+            continue
+        if not isinstance(value, expected):
+            wanted = {
+                dict: "an object", list: "a list", str: "text",
+                int: "a whole number", bool: "true or false",
+            }.get(expected, spec["type"])
+            wrong.append(f"'{field}' must be {wanted}, and this was "
+                         f"{type(value).__name__}")
+            continue
+        choices = spec.get("enum")
+        if choices and value not in choices:
+            wrong.append(f"'{field}' must be one of "
+                         f"{', '.join(repr(c) for c in choices)}")
+    if not wrong:
+        return args, ""
+    return args, (f"{name} was called wrong: {'; '.join(wrong)}. "
+                  f"Call it again with the arguments above.")
+
+
 async def _fresh_answer(messages: list, max_tokens: int) -> str:
     """Ask for the answer again, with an instruction not to repeat itself."""
     request = list(messages) + [{
@@ -1412,12 +1504,24 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
         for tc in tool_calls_accum.values():
             try:
                 args = json.loads(tc["arguments"])
-                if not isinstance(args, dict):
-                    args = {}
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, TypeError) as exc:
                 args = {}
-                result = f"Error: Invalid JSON arguments for {tc['name']} tool"
+                # An unsuccessful action result, which is what the model
+                # needs to see: it names the tool and what was wrong, so
+                # the next step corrects the call instead of running it
+                # with nothing in it.
+                result = (f"Error: the arguments for {tc['name']} were not "
+                          f"valid JSON ({str(exc)[:80]}). Call it again "
+                          f"with a single object of named arguments.")
+                logger.warning(f"unparseable arguments for {tc['name']}")
             else:
+                # What the tool says it takes, against what it was sent.
+                # A failure here is not a reason to skip the call - the
+                # args go through - but the error goes back with the
+                # result, and the model corrects it.
+                args, why = validate_args(tc["name"], args)
+                if why:
+                    logger.warning(why)
                 # The model can get stuck calling the same thing over and over
                 # - the log showed eighteen identical Kaggle runs in a row,
                 # nearly two hours, because each one started from nothing.
@@ -1481,6 +1585,13 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
                             await channel.send(
                                 f"⚠️ The `{tc['name']}` tool failed: {str(exc)[:150]}"
                             )
+                    # What was wrong with the arguments goes back with the
+                    # result, the way Neuro-sama's action result does: the
+                    # tool did what it could, and the model is told what it
+                    # got wrong so it can correct the call rather than
+                    # build on a broken one.
+                    if why:
+                        result = f"{why}\n\n{result}"
                     # Only a call that worked counts towards the repeat limit:
                     # retrying a call that failed is exactly what should
                     # happen.
