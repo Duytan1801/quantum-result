@@ -427,6 +427,36 @@ and answered anyway ("the last message was for jade_m8, not you — so i
 shouldn't answer. but since you..."). So the fact decides in the code, where
 it is exact, and the model decides only what Discord cannot place.
 
+### The bot stops when the room moves on
+
+A turn in flight used to write its whole answer no matter what the room
+said. The hooks for stopping it were already there — `on_step` is called on
+every agent step, and every new message bumps the room version — and nothing
+was connected to them. So a reply kept arriving after the conversation had
+gone somewhere else, and the room's complaint was the shape of exactly that:
+"stop ur gibbering".
+
+Neuro-sama has this as a first-class mechanism: `speech/started` means she
+will not *start* talking while somebody else is, and `priority: critical`
+means she interrupts herself. The bot now does the text version of both.
+
+`agent.run_agent_loop` takes a `should_stop` callable and asks it once per
+step. When it says yes, the answer being written is thrown away, nothing is
+posted, and the message that interrupted gets its own turn — it is already
+waiting on the lock this one is about to release.
+
+**Only a message that wants the bot stops a turn.** That is the property that
+matters, and it is tested: a mention, a reply to one of the bot's own
+messages, a private message, or a "stop" — everything else is the two of them
+talking to each other, and a bot that abandoned an answer because somebody
+else spoke would never finish one. Measured on the real room, most messages
+are the other kind.
+
+A stop is reported as a stop, not as a refusal to speak: `stopped` and
+`silent` are different keys, so the log says "the room moved on while this
+turn was writing" rather than "the model decided this message was not for
+it".
+
 ### Every reply to the bot is answered
 
 Discord also knows the other direction, and that fact was not being trusted

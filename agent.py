@@ -888,7 +888,7 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
                          tools=None, persist=True, on_step=None, max_tokens=8192,
                          thinking: bool = True, require_tool: bool = False,
                          speaker_id: str = "", preferred_model: str = "",
-                         reply_to_me: bool = False):
+                         reply_to_me: bool = False, should_stop=None):
     """Run the agent tool-calling loop until the model produces a final answer.
 
     `max_tokens` is the allowance for each step. The reasoning and the
@@ -913,8 +913,14 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
     fallbacks - so choosing a model changes which one answers, not
     whether there is a backup when it is down.
 
+    `should_stop` is called once per step, and when it returns True the
+    turn is abandoned mid-flight: the answer that was being written is
+    thrown away, nothing is posted, and the message that arrived gets
+    its own turn. It is how the bot does not keep talking over a room
+    that has moved on.
+
     Returns a dict with the answer, which tools were used, and how many
-    steps it took.
+    steps it took - or with `stopped` set, when the room interrupted.
     """
     if tools is None:
         tools = TOOLS
@@ -1001,6 +1007,29 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
     retrying = False
 
     while True:
+        # The room moved on while this turn was writing.
+        #
+        # Neuro-sama has `speech/started` and `priority: critical`: while
+        # somebody is speaking she does not start talking, and if she was
+        # mid-response she stops. The bot had the hooks for the same thing
+        # - `on_step` is called every step, and the room version is bumped
+        # on every message - and nothing connected them, so a turn in
+        # flight always wrote its whole answer, even after the room had
+        # moved on to something else.
+        #
+        # The writer is asked once per step, which is often enough to stop
+        # before the send and late enough that the work it had already done
+        # is worth keeping.
+        if should_stop is not None and should_stop():
+            logger.info("the turn was stopped: the room moved on")
+            return {
+                "answer": "",
+                "tools_used": tools_used,
+                "steps": step_count,
+                "model": used_model,
+                "silent": True,
+                "stopped": True,
+            }
         if step_count >= max_steps:
             if channel:
                 await channel.send(f"⚠️ Reached maximum steps ({max_steps}). Stopping.")
@@ -1595,7 +1624,8 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
                                    bot_name: str = "", bot_aliases=(),
                                    write_scopes=None, news=None,
                                    preferred_model: str = "", language: str = "",
-                                   reply: str = "", decides: bool | None = None):
+                                   reply: str = "", decides: bool | None = None,
+                                   should_stop=None):
     """Answer a message, persist the exchange, and return the answer plus metadata.
 
     `scopes` are the context keys to read from. A channel with more than one
@@ -1905,6 +1935,7 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
             speaker_id=str((speaker or {}).get("id") or ""),
             preferred_model=preferred_model,
             reply_to_me=reply_to_me,
+            should_stop=should_stop,
         )
     finally:
         written_files.reset(token)

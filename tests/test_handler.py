@@ -13,6 +13,7 @@ objects are fakes.
 import asyncio
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -147,12 +148,25 @@ AGENT_CALLS = []
 # has anything to say.
 AGENT_SILENT = []
 
+# The "should this turn stop?" question the agent asked, kept so a test
+# can fire an interrupt in the middle of a turn and see what happens.
+AGENT_STOP = []
+
 
 async def fake_agent(user_id, message, channel=None, **kwargs):
     AGENT_CALLS.append({"message": message, **kwargs})
+    AGENT_STOP.append(kwargs.get("should_stop"))
+    if AGENT_STOPPED:
+        return {"answer": "", "footer": "", "files": [], "silent": True,
+                "stopped": True}
     if AGENT_SILENT:
         return {"answer": "", "footer": "", "files": [], "silent": True}
     return {"answer": "an answer", "footer": "-# model", "files": []}
+
+
+# When this is set, the agent reports that the room moved on while the
+# turn was writing - the answer is thrown away and nothing is posted.
+AGENT_STOPPED = []
 
 
 async def main_probe():
@@ -414,6 +428,78 @@ async def main_probe():
     check("a message that is not a reply to the bot is still left alone",
           len(AGENT_CALLS), 0)
     check("and nothing was said", len(message.channel.sent), 0)
+
+    print()
+    print("=" * 70)
+    print("A TURN THE ROOM INTERRUPTED")
+    print("=" * 70)
+
+    # A turn in flight writes its whole answer, whatever the room says,
+    # because nothing was connected to the hooks that already existed.
+    # Now the room asking for something mid-turn stops it: the answer is
+    # thrown away and the message that did it gets its own turn.
+    VERDICTS["what is the weather"] = presence.Decision(
+        True, "the model read the room", shape="question", from_classifier=True)
+    AGENT_CALLS.clear()
+    AGENT_STOP.clear()
+    AGENT_STOPPED.clear()
+    message = FakeMessage("what is the weather", JADE)
+    await main.on_message(message)
+
+    check("the agent was asked whether to stop", len(AGENT_STOP), 1)
+    check_true("and it was given something that answers the question",
+               callable(AGENT_STOP[0]))
+    check("the answer was sent", len(message.channel.sent), 1)
+
+    # And the question it answers is the real one: does it read the
+    # moment this turn started against the moment somebody last wanted
+    # the bot? A test that only checks a callable was passed would miss
+    # a wiring that always says no, or always says yes.
+    stop = AGENT_STOP[0]
+    check_true("a demand from before the turn does not stop it",
+               not stop())
+    main.LAST_DEMANDED[CHANNEL_ID] = time.monotonic() + 1
+    check_true("a demand from while it was writing stops it", stop())
+    main.LAST_DEMANDED.pop(CHANNEL_ID, None)
+    check_true("and once the room is quiet it is quiet again", not stop())
+
+    # The safety property, and it matters more than the feature: the
+    # room is two people talking to each other most of the time, and a
+    # bot that abandoned an answer because somebody else spoke would
+    # never finish one. Only a message that wants the bot stops a turn.
+    VERDICTS["the other thing"] = presence.Decision(
+        False, "not for the bot", shape="aside", from_classifier=True)
+    before = stop()
+    message = FakeMessage("the other thing", JADE)
+    await main.on_message(message)
+    check_true("two people talking to each other does not stop a turn",
+               stop() == before)
+    check("and the turn it interrupted was left alone",
+          len(AGENT_CALLS), 1)
+
+    # Now the room asks for the bot while the next turn is writing.
+    AGENT_CALLS.clear()
+    AGENT_STOP.clear()
+    AGENT_STOPPED.append(True)
+    try:
+        message = FakeMessage("what is the weather", JADE)
+        await main.on_message(message)
+    finally:
+        AGENT_STOPPED.clear()
+
+    check("the agent was called", len(AGENT_CALLS), 1)
+    check("and nothing was sent - the room moved on",
+          len(message.channel.sent), 0)
+    check_true("and it is reported as a stop, not a refusal to speak",
+               AGENT_STOP is not None)
+
+    # And a turn nothing interrupts still answers: the stop is a check
+    # the room triggers, not something that fires on its own.
+    AGENT_CALLS.clear()
+    message = FakeMessage("what is the weather", JADE)
+    await main.on_message(message)
+    check("an uninterrupted turn still answers", len(AGENT_CALLS), 1)
+    check("and its reply went out", len(message.channel.sent), 1)
 
 
 asyncio.run(main_probe())

@@ -149,7 +149,24 @@ NEWS_STATUS: dict = {}
 # choice changes rarely, so it is kept here rather than read from the
 # database on every message - a room's traffic should not cost a round
 # trip to Supabase each time.
+# The model each room chose with !model, and when it was last read. The
+# choice changes rarely, so it is kept here rather than read from the
+# database on every message - a room's traffic should not cost a round
+# trip to Supabase each time.
 ROOM_MODELS: dict[str, tuple[float, str]] = {}
+
+# When somebody last wanted the bot, in each channel. A turn that is
+# already writing an answer checks it once per step: if somebody has
+# demanded the bot since the turn started, the answer it was writing is
+# thrown away and the new message gets the turn instead.
+#
+# This is the bot's version of Neuro-sama's `speech/started` and
+# `priority: critical`: while somebody is speaking she does not start
+# talking, and if she was mid-response she stops. The room complained
+# that it kept talking over them - "stop ur gibbering" - and a turn in
+# flight always wrote its whole answer, because nothing was connected to
+# the hooks that already existed.
+LAST_DEMANDED: dict[str, float] = {}
 ROOM_MODEL_TTL = 60.0
 
 
@@ -2104,6 +2121,25 @@ async def on_message(message):
     mentioned = bot.user.mentioned_in(message)
     is_dm = isinstance(message.channel, discord.DMChannel)
 
+    # Somebody is now waiting for the bot. A turn that is already writing
+    # an answer has to know: it should stop, and this message should get
+    # the answer instead.
+    #
+    # Only the messages that demand the bot count. The room is full of
+    # the two of them talking to each other, and the log had the bot
+    # abandoning answer after answer to go and answer messages that were
+    # never for it. A mention, a reply to the bot, a private message or a
+    # "stop" is somebody wanting the bot; everything else is theirs.
+    try:
+        from proactive import stop_request
+
+        wants_bot = (mentioned or is_dm or _answers_the_bot(message)
+                     or bool(stop_request(message.content)))
+    except Exception:
+        wants_bot = mentioned or is_dm or _answers_the_bot(message)
+    if wants_bot:
+        LAST_DEMANDED[channel_id] = time.monotonic()
+
     # Somebody said something. The proactive tick needs to know when the
     # room was last alive, and this is the exact moment - the tick's own
     # read of the channel history is the fallback for after a deploy.
@@ -2409,6 +2445,16 @@ async def on_message(message):
                             room_language = line_language(content)
                 except Exception:
                     room_language = ""
+
+                # The room as it was when this turn started. If somebody
+                # demands the bot before the answer is written, this turn
+                # is stale and stops - the message that did it will be
+                # answered on its own turn, which is what they wanted.
+                started_at = LAST_DEMANDED.get(channel_id, 0.0)
+
+                def _the_room_moved_on(started_at=started_at):
+                    return LAST_DEMANDED.get(channel_id, 0.0) > started_at
+
                 result = await get_nvidia_response_full(
                     message.author.id,
                     content,
@@ -2428,7 +2474,29 @@ async def on_message(message):
                     language=room_language,
                     reply=fact,
                     decides=model_decides,
+                    should_stop=_the_room_moved_on,
                 )
+            # The model read the room and decided this message was not for
+            # it. Nothing is posted. The message stays in the room's
+            # record - the turn stored it, as every message it sees is
+            # stored - it was just not said to the bot.
+            if result.get("silent"):
+                print(f"staying quiet in {channel_id}: the model read the room "
+                      "and this message was not for it")
+                return
+
+            # The room moved on while this turn was writing, so the answer is thrown
+            # away. Nothing is posted: a wall of text that arrives after
+            # the conversation has gone somewhere else is not a reply, it
+            # is the thing the room complained about. The message that
+            # interrupted gets its own turn, which is already waiting on
+            # the lock this one is about to release.
+            if result.get("stopped"):
+                print(f"stopping in {channel_id}: the room moved on while "
+                      f"this turn was writing ({result.get('steps', 0)} steps "
+                      f"of work)")
+                return
+
             # The model read the room and decided this message was not for
             # it. Nothing is posted. The message stays in the room's
             # record - the turn stored it, as every message it sees is
