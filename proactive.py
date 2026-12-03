@@ -297,7 +297,7 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
     state.last_decision_at = _number("last_decision_at")
 
     subjects = [s.strip() for s in (fields.get("subjects") or "").split("|")]
-    state.subjects = [s for s in subjects if s][-3:]
+    state.subjects = [s for s in subjects if s][-SUBJECT_MEMORY:]
 
     stamps = []
     for part in (fields.get("hour_stamps") or "").split():
@@ -388,7 +388,7 @@ def note_subject(channel_id: str, subject: str) -> None:
     state.subjects = [s for s in state.subjects
                       if s.lower() != subject.lower()]
     state.subjects.append(subject)
-    del state.subjects[:-3]
+    del state.subjects[:-SUBJECT_MEMORY]
     _changed(state, "subjects")
 
 
@@ -882,6 +882,13 @@ async def _complete(model: str, messages, max_tokens: int = 200,
 # The words that are in every subject: the kind of thing, rather than
 # the thing. "news about the breach" and "the breach" are the same
 # subject, and "the latest news" is not a subject at all.
+# How many subjects the bot remembers having brought up in a room. Three
+# was not enough: the room told Warren Buffett died at 96 three times in
+# three hours, because by the third time two newer subjects had pushed it
+# out of the window. A room that speaks every few minutes needs a longer
+# memory than that.
+SUBJECT_MEMORY = 6
+
 _SUBJECT_STOP = {
     "news", "story", "thing", "things", "talk", "update", "article",
     "report", "latest", "today", "connection", "asset", "stuff",
@@ -1034,7 +1041,7 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
         if attempt and used:
             ask += (
                 "\nYou have already brought up these subjects in this room: "
-                + ", ".join(used[-3:])
+                + ", ".join(used[-SUBJECT_MEMORY:])
                 + ". Do not pick one of them, and do not pick another angle "
                 "on the same story. Pick something else entirely, or say "
                 "QUIET.\n"
@@ -1121,7 +1128,7 @@ def _context_text(*, channel_name: str, people: str, lines, now: float,
         body.append("Subjects you have already brought up in this room "
                     "(pick a different one - a new angle on the same "
                     "subject is still the same subject):")
-        for subject in used[-3:]:
+        for subject in used[-SUBJECT_MEMORY:]:
             body.append(f"- {subject[:120]}")
 
     body.append("What has been said, oldest first:")

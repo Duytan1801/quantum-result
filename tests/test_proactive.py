@@ -149,9 +149,14 @@ async def main():
     check("the subject is remembered",
           proactive.state_for(subject_channel).subjects,
           ["network protocols", "a book barcode", "AI and reality perception"])
-    proactive.note_subject(subject_channel, "one more")
-    check("only the last three subjects are kept",
+    # The second telling of a subject is not a second subject: the
+    # list is de-duplicated, so there are three here, not four.
+    check("the same subject twice is still one subject",
           len(proactive.state_for(subject_channel).subjects), 3)
+    for extra in range(9):
+        proactive.note_subject(subject_channel, f"later {extra}")
+    check("and once there are more than six, only six are kept",
+          len(proactive.state_for(subject_channel).subjects), 6)
 
     context = proactive._context_text(
         channel_name="model", people="Damian", lines=[("Damian", "hi")],
@@ -249,12 +254,10 @@ async def main():
         lines=[("jade_m8", "e met qua")])
     check_true("the turn names the news she has been reading",
                "Lain knows these things" in turn)
-    check_true("and it asks her to say which one the line came out of",
-               "say which one" in turn)
-    check_true("it says why - so the room can see what she has read",
-               "so the room can see what she has been reading" in turn)
-    check_true("it is a clause, not a summary",
-               "Not the headline read out" in turn)
+    check_true("and it says the thing in it that struck her, not the item",
+               "that struck her" in turn)
+    check_true("and she does not announce that she read it",
+               "no 'saw that'" in turn)
 
     # And the same when something was looked up for her: the old rule
     # told her not to say she had looked it up, which is exactly what
@@ -265,12 +268,10 @@ async def main():
         lines=[("jade_m8", "whats the problem")])
     check_true("the turn says what she read",
                "What she read just now" in turn)
-    check_true("and it asks her to name it briefly",
-               "Name what she read, briefly" in turn)
-    check_true("in her own words, so the room can see",
-               "should be able to see what the line came out of" in turn)
-    check_true("and it is one clause, not the page read back",
-               "not a summary and not a link" in turn)
+    check_true("and it asks for what she makes of it, not the citation",
+               "what she makes of it" in turn)
+    check_true("and the example is a thought, not a summary",
+               "ever notice those photos never point at your" in turn)
 
     # The old rule not to mention the lookup is still there - it is the
     # *thing* she names, not the act of looking it up.
@@ -465,6 +466,76 @@ async def main():
             started.cancel()
     finally:
         main_module.TICK_TASK = old_task
+
+    print()
+    print("=" * 70)
+    print("THE UNPROMPTED LINE IS NOT A NEWS BULLETIN")
+    print("=" * 70)
+
+    # Measured on the room's own log: sixteen of thirty-five unprompted
+    # lines opened with "saw that", "just read" or "vừa thấy", and nine
+    # ended with "lol". A formula with a signature. Three separate
+    # things had to be true to fix it.
+    from prompts import build_proactive_prompt, build_proactive_turn
+
+    roster = [{"id": "909453181916938301", "name": "jade_m8", "plain": "jade_m8"}]
+    system = build_proactive_prompt(
+        {}, shared=True, roster=roster, bot_name="Lain",
+        bot_aliases=("lain2",), voice_lines=["e met qua"], kind="follow_up",
+        target="jade has been at it all day", news=None, found="",
+        language="", said_before=[])
+    turn = build_proactive_turn(
+        bot_name="Lain", news=[{"headline": "Eight Sleep firmware",
+                                "detail": "open source firmware for the Pod 3"}],
+        target="Eight Sleep firmware", lines=[("jade_m8", "e met qua")])
+
+    check_true("the prompt that writes the line is given the template "
+               "ban, not just the news source",
+               "Do not open by announcing that you read something" in system)
+    check_true("and the ending tic is banned too",
+               "Do not end with 'lol' or 'haha'" in system)
+    check_true("the news block says to say what struck her, not the item",
+               "that struck her" in turn)
+    check_true("and one item, once",
+               "One item, once" in turn)
+
+    # And the rule has to reach the line whether or not something was
+    # looked up - the log's template lines came off the news path.
+    found_turn = build_proactive_turn(
+        bot_name="Lain", target="the pointer site",
+        found="Pointer Pointer is a 2012 art piece by Studio Moniker",
+        lines=[("jade_m8", "x")])
+    check_true("and it is still said with something it read",
+               "what she makes of it" in found_turn)
+    check_true("the ban is in the system prompt in both cases",
+               "Do not open by announcing that you read something" in system)
+
+    # The cute. The adjectives were in the prompt and the lines were
+    # still flat, because what reads as cute is the shape of the
+    # sentence: warm and needling at once.
+    check_true("the voice note says what cute looks like here",
+               "You are cute in the way a person is cute when they are "
+               "paying attention" in system)
+    check_true("and it is teasing, not cheering",
+               "warm and needling at once" in system)
+    check_true("and the examples show it in the room's own register",
+               "e khóc đi rồi anh ôm" in system)
+    check_true("and it is not a hype machine",
+               "being a hype machine" in system)
+
+    # The same story three times in one afternoon was the other half.
+    check("the subject memory is six", proactive.SUBJECT_MEMORY, 6)
+    from prompts import build_proactive_prompt as bpp  # noqa: F401
+
+    shown = [line.strip() for line in
+             proactive._context_text(
+                 channel_name="model", people="jade_m8",
+                 lines=[("jade_m8", "x")], now=9999999999.0,
+                 subjects=[f"s{i}" for i in range(1, 9)]
+             ).splitlines()
+             if line.strip().startswith("- s")]
+    check("the moment prompt is told the last six subjects",
+          len(shown), 6)
 
     print()
     print("=" * 70)

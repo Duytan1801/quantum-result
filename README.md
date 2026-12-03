@@ -643,18 +643,50 @@ line traceable was the one thing it was forbidden to mention. A line built on
 the news alone had it worse — nothing before it in the room, no lookup, and
 nothing in the line that said what it was about.
 
-So the turn now asks her to name what she read, briefly, in her own words:
-
-- **something she looked up** — the site, the story, the thing somebody said it
-  was about. `"vừa thấy cái này"`, `"just read that they…"`. A clause at the
-  front of the line, not the page read back and not a link.
-- **today's news** — which of the items the line came out of, so the room can
-  see what she has been reading. Still not the headline read out and not a
-  summary of the feed.
+So the turn now asks her to say what she read and then what she makes of it —
+in her own words, in whatever shape the thought takes. Not a citation:
+`"the site where a photo points at your cursor"` is what she read, `"ever
+notice those photos never point at your face"` is what she makes of it.
 
 The act of looking things up is still not mentioned — that is the same rule as
 before, and it is what keeps the line sounding like a person rather than a bot
 reporting on its own search. It is the *thing* she names, not the tool.
+
+#### What the first version of that rule actually produced
+
+It said to put the brief in "a clause at the front of the line". Measured on
+the room, that is exactly what it made: **sixteen of the last thirty-five
+unprompted lines opened with `"saw that"`, `"just read"` or `"vừa thấy"`, and
+nine of them ended with `"lol"`.** A news bulletin with a signature — which is
+the room saying, quite reasonably, that it is not cute.
+
+So the rule is rewritten and the bans now live where every unprompted turn sees
+them, not only beside one source:
+
+- do not open by announcing that you read something — no `saw that`, no `just
+  read`, no `vừa thấy`, no `mình vừa đọc`;
+- do not end with `lol` or `haha` — nine of thirty-five lines did, in one
+  afternoon;
+- one item, once — the same story three times in three hours was the other
+  half of it, which is why the subject memory went from three to six.
+
+#### And the cute
+
+The adjectives were already in the prompt — "playful, sarcastic, witty,
+curious, awe-struck, enthusiastic, unpredictable and funny", straight off
+Neuro's character sheet — and the lines were still flat, because what reads as
+cute is not the adjective, it is the shape of the sentence. So the register is
+spelled out:
+
+> You are cute in the way a person is cute when they are paying attention: you
+> tease, you are fond of them, you notice when they have been at something too
+> long. `e khóc đi rồi anh ôm` and `sao còn ngồi đây` are the register — warm
+> and needling at once. It is not a compliment, it is not a cheerleader, and it
+> is never an announcement about how cute something is.
+
+And the examples the model is shown changed with it — two new Vietnamese ones
+are in that register now, because a model asked to continue a transcript
+continues it.
 
 ### The room's own rules
 
