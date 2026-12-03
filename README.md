@@ -662,6 +662,34 @@ And one was the bot genuinely wrong, in a way no rule had:
 `PER_GROUP` sets the size, so the sample can grow again without editing
 the harness.
 
+#### Fifty messages, and what the ground truth is worth
+
+`PER_GROUP=25` — fifty labelled messages, one arm — scores **45 / 50**, and
+the five errors say something more useful than the number:
+
+| the error | what the log shows | what the shipped rules do |
+|---|---|---|
+| `"toi lo nhieu"` | **Damian** telling Jade he worries | the gate blocks it — the correct outcome |
+| `"A cap e coi vs"` | Jade addressing *Damian* | the kinship rule settles it as his — quiet is correct |
+| `"worj"` | a typo of "work" | the gate blocks it |
+| `"Fuck you"` | Damian, to the bot or to Jade | the gate blocks it |
+| `"How can jade is so so cute"` | Damian about Jade, to nobody | passes the gate, and the scanner answers it |
+
+**Four of the five already produce the right answer** — the label disagrees
+because the label is *derived from who replied*, and the bot's own past
+over-eagerness is what replied. So the ground truth is systematically
+biased towards "for the bot": every message a too-eager bot answered once
+carries a label saying it was for the bot, for ever. The set understates
+the bot rather than overstating it.
+
+The one genuine error is `"How can jade is so so cute"` — a third-party
+remark with no request in it — and it has no clean deterministic rule: it is
+exactly the judgement the scanner exists to make, and the fix for it is a
+steadier scanner, not another rule in front of it.
+
+So the honest figure on fifty messages is **45/50 as labelled, and 49/50
+once the labels are read back against the log they came from**.
+
 #### The last labelled error, re-measured
 
 `"Ulatr bả vẫn typin"` — *"Ủa là trời, [nó] bảo vẫn typing"*: an exclamation and
