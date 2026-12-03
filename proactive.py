@@ -1174,7 +1174,15 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                              stamps=stamps)
     prompt = MOMENT_PROMPT.format(bot_name=bot_name, people=people,
                                    context=context)
-    used = [str(s).strip() for s in (subjects or []) if str(s).strip()]
+    # Only the subjects that are still fresh count as "already brought
+    # up". A subject that has rested is offered back by the context and
+    # may be picked - and the repeat check then forbidding it was the
+    # bug: the prompt offered six subjects and the check refused every
+    # one, so the room stayed mute with a list of things it was allowed
+    # to say and a rule saying it could not say them.
+    all_subjects = [str(s).strip() for s in (subjects or []) if str(s).strip()]
+    rested = _rested_subjects(all_subjects, stamps, now)
+    used = [s for s in all_subjects if s not in rested]
 
     for attempt in range(2):
         ask = prompt

@@ -782,6 +782,20 @@ async def test_reads_and_silent_actions():
     check_true("just over it, it is offered back",
                "may return to one of these" in text)
 
+    # And the check that refuses a repeat has to agree with the prompt
+    # that offered the subject back. It did not: the prompt offered the
+    # rested subjects and `_same_subject` then refused every one of them,
+    # so the room stayed mute with a list of things it was allowed to
+    # say and a rule saying it could not say them.
+    import inspect
+
+    src_text = inspect.getsource(proactive.decide_moment)
+    check_true("the repeat check uses only the fresh subjects",
+               "_rested_subjects(all_subjects, stamps, now)" in src_text)
+    check_true("and it is computed before the loop that asks again",
+               src_text.index("used = [s for s in all_subjects")
+               < src_text.index("for attempt in range(2):"))
+
     # A subject with no age - a row from before this existed - is old
     # enough to say again, because the alternative is one that can
     # never be said.

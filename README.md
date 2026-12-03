@@ -399,6 +399,13 @@ there is nothing new to say"* — rather than only forbidding them. A subject
 with no age, from a row written before this existed, is treated as rested,
 because the alternative is one that can never be said at all.
 
+And the check that refuses a repeat has to agree with the prompt that
+offered the subject back — it did not, at first. The prompt listed the six
+rested subjects as available and `_same_subject` then refused every one of
+them, so the room stayed mute with a list of things it was allowed to say
+and a rule saying it could not say them. The repeat check now sees only
+the fresh subjects.
+
 ### The shape the scanner did not give
 
 The scanner answers with two characters — a decision (A/W/Q) and a shape
