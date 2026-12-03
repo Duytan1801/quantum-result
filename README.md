@@ -618,6 +618,50 @@ than a whole message can be measured against it at these sample sizes. A
 deterministic rule is not subject to that, which is why it was worth
 building. `ARMS=rule` / `ARMS=names` runs the cells on their own.
 
+#### A bigger sample, and the one error it found
+
+The labelled set was fifteen messages, which is the size of the movement
+the scanner makes between runs — so a change and a coin-flip looked
+identical. The log labels **221 messages as the bot's and 141 as somebody
+else's**, so the sample was rebuilt to hold twenty of each (forto total),
+and all four arms run again:
+
+| names | kinship rule | labelled | complaints | no-reply-target |
+|---|---|---|---|---|
+| on | on | 37 / 40 | 3 / 3 | 6 / 30 |
+| off | off | 36 / 40 | 3 / 3 | 6 / 30 |
+| on | off | 36 / 40 | 3 / 3 | 6 / 30 |
+| off | on | 36 / 40 | 3 / 3 | 6 / 30 |
+
+So 15/15 was noise in both directions: the real figure is **about 37/40**,
+and the complaints are **3/3 in every arm** — the 2/3 that started all this
+was one cell in one run. The kinship rule is the only thing that moves the
+labelled number at all, by one message.
+
+Three errors appeared in **every** arm, which is what makes them a real
+pattern rather than a coin-flip. Read against the log, two of the three are
+the label being wrong rather than the bot:
+
+- `"A cap e coi vs"` — Jade addressing *Damian*. The kinship rule settles
+  it, and quiet is correct; the label says "for the bot" only because the
+  bot happened to reply.
+- `"worj"` — a typo. The bot answered and then searched the web for a
+  mis-typed word, which is a fair reading of an ambiguous message.
+
+And one was the bot genuinely wrong, in a way no rule had:
+
+- `"LAINNNNNNNNNN"` — a shout that holds the last letter down. The word
+  boundary in `addresses_bot` refused it, because `lain` followed by `n` is
+  not a word boundary, so a message shouting the bot's name read as not
+  naming it — and the gate behind the check dropped the message. Fixed: a
+  name may be followed by a run of its own last letter, and a stretched
+  name is an address **even on its own**, because nobody introduces
+  themselves by holding a letter down. A plain bare `Lain` is still left to
+  the model, since that is Damian giving his name.
+
+`PER_GROUP` sets the size, so the sample can grow again without editing
+the harness.
+
 #### The last labelled error, re-measured
 
 `"Ulatr bả vẫn typin"` — *"Ủa là trời, [nó] bảo vẫn typing"*: an exclamation and

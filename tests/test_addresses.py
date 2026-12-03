@@ -43,6 +43,26 @@ CASES = [
     ("=))) ulatr tổng tài qus", False),
     ("Lainy lainy odyssey, whos the wisest of all prey", True),
     ("ULATR LAIN ĐÂU R", True),
+    # A shout draws the name out. "LAINNNNNNNNNN" is Lain with the last
+    # letter held down, and the word boundary used to refuse it - so a
+    # message shouting the bot's name read as not naming it, and the
+    # gate behind this check dropped it. The labelled set caught it: one
+    # of the three errors that appeared in every arm.
+    #
+    # And a shout is an address even on its own, which a plain name is
+    # not: nobody introduces themselves by holding a letter down. The
+    # log has Jade writing the bare shout and the bot answering it.
+    ("LAINNNNNNNNNN", True),
+    ("LaiNNNN", True),
+    ("LAINNNN help", True),
+    # A plain bare name still belongs to the model: that is Damian giving
+    # his name, and the bot answering it would answer its own name every
+    # time somebody introduced themselves.
+    ("LAIN", False),
+    ("Lain", False),
+    # And a name that merely starts the same way is still not an address.
+    ("lainfield", False),
+    ("lainy", True),
 ]
 
 passed = 0

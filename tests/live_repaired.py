@@ -185,10 +185,16 @@ async def main():
     pool = ambiguous(rows, by_id, bot_ids)
     random.seed(11)
 
+    # How many of each group to measure. Fifteen in total could not
+    # separate a real change from the scanner moving one message either
+    # way - which is exactly the size of the movement it makes between
+    # runs - so the sample is bigger by default and the size is on the
+    # command line.
+    per_group = int(_os.environ.get("PER_GROUP", "15"))
     labelled = ([("for the bot", i, r) for i, r in random.sample(
-        for_bot, min(7, len(for_bot)))]
+        for_bot, min(per_group, len(for_bot)))]
         + [("for somebody else", i, r) for i, r in random.sample(
-            for_person, min(8, len(for_person)))])
+            for_person, min(per_group, len(for_person)))])
     loose = random.sample(pool, 30)
 
     # The room, whole, straight from the record.
@@ -213,7 +219,8 @@ async def main():
                                "2026-11-30T01:08:37")):
             complaints.append((target, stamp, None))
 
-    print(f"the labelled messages: {len(labelled)}")
+    print(f"the labelled messages: {len(labelled)} "
+          f"({per_group} of each group)")
     print(f"the complaints: {len(complaints)}")
     print(f"the messages with no reply target: {len(loose)}")
     print()

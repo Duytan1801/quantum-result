@@ -292,6 +292,19 @@ def name_collisions(bot_names, roster) -> dict[str, str]:
     return out
 
 
+def _is_shout(front: str, needle: str) -> bool:
+    """Is this name drawn out - "LAINNNNNNNNNN" rather than "Lain"?
+
+    A shout holds the last letter down. That is the whole difference
+    between somebody calling across the room and somebody saying their
+    own name, and it is worth telling apart, because a bare name that
+    belongs to two people in the room is otherwise left to the model.
+    """
+    stretched = (rf"(?<![a-z]){re.escape(needle)}"
+                 rf"{re.escape(needle[-1])}+(?![a-z])")
+    return bool(re.search(stretched, front.lower()))
+
+
 def addresses_bot(text: str, names, exclude=()) -> bool:
     """Is the bot's name used to address it, rather than mentioned in passing?
 
@@ -332,10 +345,32 @@ def addresses_bot(text: str, names, exclude=()) -> bool:
             continue
         if needle in skip and bare_name:
             # The message is nothing but a name that belongs to somebody
-            # else too. It is left to the model, which can see who is
-            # talking to whom.
-            continue
-        if re.search(rf"(?<![a-z]){re.escape(needle)}(?![a-z])", front):
+            # else too - "Lain" on its own is much more likely Damian
+            # telling Jade his name than the bot being addressed. It is
+            # left to the model, which can see who is talking to whom.
+            #
+            # A shout is different, and the difference is the drawing-out
+            # itself. Nobody introduces themselves by holding a letter
+            # down: "LAINNNNNNNNNN" is somebody calling across the room.
+            # Measured on the labelled set, that exact message was read
+            # as not naming the bot at all and dropped by the gate - one
+            # of the three errors that appears in every arm.
+            # So a stretched name is an address even on its own.
+            if not _is_shout(front, needle):
+                continue
+        # A shout draws the name out - "LAINNNNNNNNNN" is "Lain" with the
+        # last letter held down, and the room writes it that way. The
+        # word boundary used to refuse it: `lain` followed by `n` is not
+        # a word boundary, so a message shouting the bot's name read as
+        # not naming it, and the gate that sits behind this check
+        # dropped it.
+        #
+        # So the name may be followed by a run of its own last letter -
+        # `lainn*` matches lain, lainn and lainnnnnnnnnnn; `lain2` may
+        # be followed by `2`s. A name that merely starts the same way
+        # (lainfield) still does not match.
+        stretched = rf"(?<![a-z]){re.escape(needle)}{re.escape(needle[-1])}*(?![a-z])"
+        if re.search(stretched, front):
             return True
     return False
 
