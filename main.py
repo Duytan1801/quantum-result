@@ -153,6 +153,12 @@ NEWS_STATUS: dict = {}
 # choice changes rarely, so it is kept here rather than read from the
 # database on every message - a room's traffic should not cost a round
 # trip to Supabase each time.
+# Channels the cache did not have, fetched from the API instead. The
+# guild cache is empty until Discord sends a GUILD_CREATE, and a quiet
+# room never triggers one - so this is what keeps the tick able to read
+# a room nobody has spoken in since the last deploy.
+CHANNELS_BY_ID: dict[str, object] = {}
+
 ROOM_MODELS: dict[str, tuple[float, str]] = {}
 
 # When somebody last wanted the bot, in each channel. A turn that is
@@ -1640,6 +1646,26 @@ async def _tick_channel(cid: str, news, now: float) -> None:
         return
 
     channel = bot.get_channel(int(cid))
+    if channel is None:
+        # The guild's channel cache is empty after a restart - it is
+        # filled by the events Discord sends, and a quiet room never
+        # sends any. `get_channel` returning None used to mean the tick
+        # returned without a word, so after every deploy the bot went
+        # mute until somebody spoke - and a room nobody has spoken in
+        # since the deploy is exactly the room the bot is here for.
+        #
+        # The API does not forget, so ask it. The answer is kept, so
+        # this is one call for the life of the process rather than one
+        # a minute.
+        channel = CHANNELS_BY_ID.get(cid)
+        if channel is None:
+            try:
+                channel = await bot.fetch_channel(int(cid))
+            except Exception as exc:
+                print(f"proactive: could not open {cid}: {exc}")
+                return
+            if channel is not None:
+                CHANNELS_BY_ID[cid] = channel
     if channel is None:
         return
 

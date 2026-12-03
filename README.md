@@ -743,6 +743,19 @@ caused by restarts rather than by anything the bot had decided.
 There is no cap on how often the bot may speak. The gap, the backoff and the
 room's own "stop" decide that.
 
+### A deploy does not mute it either
+
+The state survives a deploy because it is in the database. The *channel* did
+not: discord.py fills its channel cache from the events Discord sends, and a
+room nobody has spoken in sends none — so after every restart `get_channel`
+returned `None`, the tick returned without a word, and the bot was mute until
+somebody spoke. A room nobody has spoken in since the deploy is exactly the
+room the bot is here for, and it was the one room it could not see.
+
+The catch-up already had an API fallback for this. The tick is where it was
+missing; it fetches the channel now, and keeps it, so it is one call for the
+life of the process rather than one a minute.
+
 **The room's language.** Half the room writes Vietnamese without accents —
 `U con cua a day`, `oke luon em nhe`, `Uk nhat vl ba noi oi`. The test that
 decided the language looked for the accents, so half the room read as English

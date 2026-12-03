@@ -403,6 +403,31 @@ async def main():
     main_module.SHARED_CHANNELS.clear()
     try:
         await main_module._tick_once()
+        check_true("the tick speaks in a room it has not seen since the deploy",
+                   spoke.get("line") == "123456789")
+
+        # And the case the live bot was actually failing in: after a
+        # restart the guild's channel cache is empty - it is filled by
+        # the events Discord sends, and a room nobody has spoken in never
+        # sends any. `get_channel` returned None, the tick returned
+        # without a word, and the bot was mute until somebody spoke. The
+        # API does not forget, so the tick asks it.
+        class EmptyCacheBot(FakeBot):
+            def get_channel(self, cid):
+                return None
+
+            async def fetch_channel(self, cid):
+                return FakeChannel()
+
+        main_module.bot = EmptyCacheBot()
+        main_module.CHANNELS_BY_ID.clear()
+        spoke.clear()
+        await main_module._tick_once()
+        check_true("an empty channel cache does not silence the tick",
+                   spoke.get("line") == "123456789")
+        check_true("and the answer is kept, so it is one call per process",
+                   "123456789" in main_module.CHANNELS_BY_ID)
+        main_module.bot = FakeBot()
     finally:
         (main_module.bot, main_module._channel_is_shared,
          main_module._last_human_at, main_module._read_news,
@@ -412,8 +437,6 @@ async def main():
          storage.db_list_chat_channels, proactive.speak_once,
          storage.db_get_proactive_state) = old
 
-    check_true("the tick speaks in a room it has not seen since the deploy",
-               spoke.get("line") == "123456789")
 
     # And a room that is not a room - one person, no history - is still
     # left alone.
