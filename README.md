@@ -936,6 +936,32 @@ Measured over every message the bot answered in the room's history:
 | changes a wrong language | 24 (about ten of them genuine; the rest are the *answer* side of the detector failing on Vietnamese without accents) |
 | says nothing, the model decides | 57 |
 
+### What she read, and reading without speaking
+
+Two Neuro-sama primitives that were missing, and both are about the same
+thing: what she reads.
+
+**`ephemeral_context` — she keeps what she read.** A lookup used to
+vanish the moment the line was written, and nothing decided that: the
+results were in the prompt and then gone. So she read the same story
+again an hour later, and "what did you just read?" had no answer. Now a
+lookup is stored in the room's own record as a tool row, the same
+machinery that stores her replies — so it survives a deploy and is in
+the room where she said it. `ephemeral=True` is the escape for a lookup
+that should stay between her and one turn. A short list of what she has
+read sits on top of that, so the moment decision is not sent back to the
+same story.
+
+**`silent` — an action taken without saying anything.** Neuro picks an
+action and says nothing; the text version is the same. The moment
+decision has a fourth kind now, `silent_read`, for when there is
+something worth knowing and nothing worth saying — and the turn reads,
+keeps, and posts no line.
+
+`KINSHIP_RULE=0` turns the kinship rule off, so the same measurement can
+be run with it and without it in one process. A rule that close to the
+scanner has to be able to be measured without itself.
+
 ### Questions about the room
 
 Somebody asked what somebody in the room was mad about, and the bot searched

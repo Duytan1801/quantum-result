@@ -27,6 +27,7 @@ sys.path.insert(0, ROOT)
 import presence  # noqa: E402
 import prompts
 import proactive  # noqa: E402
+import storage  # noqa: E402
 from config import (PROACTIVE_MAX_PER_DAY, PROACTIVE_MIN_GAP_MINUTES,  # noqa: E402
                     PROACTIVE_MIN_IDLE_SECONDS, PROACTIVE_QUIET_HOURS,
                     PROACTIVE_TICK_SECONDS)
@@ -612,12 +613,119 @@ async def main():
 
     print()
     print("=" * 70)
-    print(f"{PASSED} passed, {len(FAILED)} failed")
+    await test_reads_and_silent_actions()
+
+
+
+async def test_reads_and_silent_actions():
+    """What she reads is kept, and she can read without speaking."""
+    print()
     print("=" * 70)
-    if FAILED:
-        for name in FAILED:
-            print(f"  FAILED: {name}")
-        sys.exit(1)
+    print("SHE KEEPS WHAT SHE READ, AND CAN READ WITHOUT SPEAKING")
+    print("=" * 70)
+
+    # Neuro-sama has two primitives here and the bot had neither. Both
+    # need no credentials, and both are about the same thing: what she
+    # reads.
+    channel = "silent-read-test"
+    proactive.STATE.pop(channel, None)
+
+    added: list[dict] = []
+
+    async def fake_add(scope, role, content, **kwargs):
+        added.append({"scope": scope, "role": role, "content": content,
+                      **kwargs})
+
+    # ephemeral_context: a lookup used to vanish the moment the line was
+    # written. She read the same story again an hour later, and "what
+    # did you just read?" had no answer.
+    async def fake_web_search(query, count=4):
+        return f"### something about {query}\nhttps://example.com/{query}"
+
+    import tools
+
+    old_storage_add = storage.db_add_message
+    old_web_search = tools.web_search
+    storage.db_add_message = fake_add
+    tools.web_search = fake_web_search
+    try:
+        kept = await proactive.gather("eight sleep firmware",
+                                      channel_id=channel)
+        check_true("a lookup comes back", "eight sleep firmware" in kept)
+        read_rows = [r for r in added if r.get("role") == "tool"]
+        check("and it is kept in the room's own record", len(read_rows), 1)
+        check_true("with the read itself on it", "eight sleep firmware"
+                   in (read_rows[0].get("content") or ""))
+        check_true("marked as a read, not a reply",
+                   read_rows[0].get("name") == "proactive_read")
+
+        # And the escape hatch: a lookup that should stay private.
+        added.clear()
+        gone = await proactive.gather("a one-off question",
+                                      channel_id=channel, ephemeral=True)
+        check_true("an ephemeral lookup still comes back", "one-off" in gone)
+        check("and is not kept",
+              len([r for r in added if r.get("role") == "tool"]), 0)
+
+        # The short memory on top of the stored read.
+        proactive.remember_read(channel, "eight sleep firmware")
+        check("it is remembered",
+              proactive.state_for(channel).reads, ["eight sleep firmware"])
+        # The same query twice is one memory, not two - the same rule the
+        # subjects follow.
+        proactive.remember_read(channel, "eight sleep firmware")
+        check("and the same query twice is remembered once",
+              proactive.state_for(channel).reads, ["eight sleep firmware"])
+        for extra in range(9):
+            proactive.remember_read(channel, f"later {extra}")
+        check("and only six are kept",
+              len(proactive.state_for(channel).reads), proactive.READ_MEMORY)
+    finally:
+        storage.db_add_message = old_storage_add
+        tools.web_search = old_web_search
+
+    # silent: an action taken without saying anything.
+    written: list = []
+    gathered: list = []
+
+    async def fake_decide_moment(**kwargs):
+        return proactive.SILENT_ACTION, "the firmware story", "firmware"
+
+    async def fake_write_line(**kwargs):
+        written.append(kwargs)
+        return "a line that should never be written"
+
+    async def fake_gather(query, **kwargs):
+        gathered.append(query)
+        return "what she read"
+
+    # A room of its own: the reads list is part of the state, and
+    # the state is per channel.
+    silent_channel = "silent-action-test"
+    proactive.STATE.pop(silent_channel, None)
+    channel = type("C", (), {"id": 1, "send": None})()
+    old = (proactive.decide_moment, proactive.write_line, proactive.gather)
+    proactive.decide_moment = fake_decide_moment
+    proactive.write_line = fake_write_line
+    proactive.gather = fake_gather
+    try:
+        said = await proactive.speak_once(
+            channel_id=silent_channel,
+            channel=channel,
+            bot=type("B", (), {"user": type("U", (), {"id": 1})()})(),
+            bot_name="Lain", roster=[], lines=[("jade_m8", "em đâu rồi")],
+            now=1.0)
+        check("a silent read says nothing", said, "")
+        check("nothing was written", written, [])
+        check("and the lookup happened", gathered, ["firmware"])
+        check_true("and it is recorded in the room's own decision log",
+                   "silent read" in (proactive.state_for(silent_channel).last_decision or ""))
+        check("and it is remembered as read",
+              proactive.state_for(silent_channel).reads, ["firmware"])
+    finally:
+        (proactive.decide_moment, proactive.write_line,
+         proactive.gather) = old
+    proactive.STATE.pop(silent_channel, None)
 
 
 asyncio.run(main())

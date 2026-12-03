@@ -120,7 +120,21 @@ async def remember_said(channel_id: str, line: str) -> None:
 # makes the bot's unprompted voice predictable - people judged a static
 # proactive agent a better conversational partner than an adaptive one,
 # because the adaptive one was harder to read.
-KINDS = ("follow_up", "check_in", "join")
+# A fourth kind of moment: an action taken without saying anything. Neuro-sama
+# has this as the `silent` flag on an actions/force - she picks an action and
+# nothing is said out loud. For a text bot it is the same thing: the bot does
+# something with the room and posts no line.
+#
+# The one worth having here is reading something up and keeping it. The bot
+# looks things up to have something to say, and what it read used to vanish
+# the moment the line was written - so it read the same story again an hour
+# later, and "what did you just read?" was unanswerable. A silent action is
+# the turn that reads and keeps and says nothing.
+SILENT_ACTION = "silent_read"
+
+KINDS = ("follow_up", "check_in", "join",
+         SILENT_ACTION)
+
 
 # The little model that decides whether there is a moment. Bolt is small,
 # quick and cheap, and the question is a simple judgement; the strong
@@ -181,7 +195,7 @@ class ChannelState:
                  "day", "today", "awaiting_reply", "ignored", "subjects",
                  "hour_stamps", "silenced_until", "language",
                  "language_until", "dirty", "loaded", "last_decision",
-                 "last_decision_at")
+                 "last_decision_at", "reads")
 
     def __init__(self):
         self.last_human = 0.0
@@ -215,6 +229,11 @@ class ChannelState:
         # read the logs, which nobody can do.
         self.last_decision: str = ""
         self.last_decision_at: float = 0.0
+        # What she has read in this room and kept, most recent last. The
+        # lookup itself is stored in the room's record as a tool row;
+        # this is the short list so the moment decision is not sent back
+        # to the same story an hour later.
+        self.reads: list[str] = []
 
 
 STATE: dict[str, ChannelState] = {}
@@ -370,6 +389,25 @@ def note_human(channel_id: str, when: float | None = None) -> None:
 def note_bot(channel_id: str, when: float | None = None) -> None:
     """The bot said something, whether or not it was asked to."""
     state_for(channel_id).last_bot = when if when is not None else time.time()
+
+
+def remember_read(channel_id: str, query: str) -> None:
+    """Remember that she read something in this room, and what.
+
+    The lookup is stored in the room's own record as a tool row by
+    `gather`; this is the short memory on top of it - the query, the
+    time - so the moment decision can be told what she has already read
+    today and is not sent back to the same story.
+    """
+    state = state_for(channel_id)
+    entry = f"{query.strip()}"
+    if not entry:
+        return
+    state.reads = [r for r in getattr(state, "reads", [])
+                   if r.lower() != entry.lower()]
+    state.reads.append(entry)
+    del state.reads[:-READ_MEMORY]
+    _changed(state, "reads")
 
 
 def note_subject(channel_id: str, subject: str) -> None:
@@ -774,10 +812,11 @@ MOMENT_PROMPT = """You are {bot_name}, in a chat room with {people}. You are not
 The room as it is right now:
 {context}
 
-There are only three kinds of thing worth saying:
+There are four kinds of moment:
 - follow_up: pick up something they said earlier that is worth coming back to.
 - check_in: ask how one of them is doing, when there is something to ask about.
 - join: say something about the thing they were actually talking about - the person, the game, the song, the exam, the thing that went wrong. The news is the last resort, not the first one, and it has to connect to something one of them is dealing with.
+- silent_read: say NOTHING, and just read something up so you know it later. Choose this when there is something worth knowing and nothing worth saying right now - when the line you could write would be the same remark again, or when you have already said something and nobody answered. It is a turn that reads and keeps and says nothing. The search query matters more than usual here: that is the whole point of it.
 
 This is the way a streamer talks to a chat that has gone quiet. If the room has been quiet for a minute, there is usually something to say - a thought about what they were talking about, a question, a reaction, something from today's news that connects. You are not interrupting anybody: nobody is talking.
 
@@ -836,7 +875,8 @@ def _parse_moment(text: str) -> tuple[str, str, str]:
     return kind, target, query
 
 
-async def gather(query: str, *, timeout: float = 25.0, limit: int = 4000) -> str:
+async def gather(query: str, *, timeout: float = 25.0, limit: int = 4000,
+                 ephemeral: bool = False, channel_id: str = "") -> str:
     """Look something up, so the line is about something real.
 
     A streamer who has not read anything has nothing to say that is
@@ -846,6 +886,18 @@ async def gather(query: str, *, timeout: float = 25.0, limit: int = 4000) -> str
 
     If the search fails or takes too long, the line is written without
     it. A slow bot is worse than a quiet one.
+
+    `ephemeral` is Neuro-sama's `ephemeral_context`, and it decides the
+    one thing about a lookup that was never decided at all: whether the
+    bot remembers having read it. It did not. What it read vanished the
+    moment the line was written, so it read the same story again an hour
+    later, and "what did you just read?" was a question with no answer.
+
+    So a lookup is kept by default, as a tool row in the room's own
+    record with the query on it - the same machinery that stores her
+    replies, so it survives a deploy and is in the room where she said
+    it. `ephemeral=True` is the escape for a lookup that should stay
+    between the bot and this one turn.
     """
     query = (query or "").strip()
     if not query:
@@ -864,7 +916,20 @@ async def gather(query: str, *, timeout: float = 25.0, limit: int = 4000) -> str
 
     if not result or result.startswith("Error") or result == "No results found.":
         return ""
-    return result[:limit]
+    found = result[:limit]
+
+    if not ephemeral and channel_id:
+        try:
+            from presence import channel_scope
+            from storage import db_add_message
+
+            await db_add_message(channel_scope(channel_id), "tool", found,
+                                 name="proactive_read")
+        except Exception as exc:
+            # A lookup that cannot be kept is still a lookup: the line is
+            # written either way.
+            print(f"proactive: could not keep what she read: {str(exc)[:100]}")
+    return found
 
 
 async def _complete(model: str, messages, max_tokens: int = 200,
@@ -888,6 +953,11 @@ async def _complete(model: str, messages, max_tokens: int = 200,
 # out of the window. A room that speaks every few minutes needs a longer
 # memory than that.
 SUBJECT_MEMORY = 6
+
+# How many of the things she has read are remembered. Same reason as
+# the subjects: a room that speaks every few minutes needs a longer
+# memory than three.
+READ_MEMORY = 6
 
 _SUBJECT_STOP = {
     "news", "story", "thing", "things", "talk", "update", "article",
@@ -1538,12 +1608,26 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         await save_state(channel_id)
         return ""
 
+    # A silent action: she does something and says nothing. The one worth
+    # having is reading something up and keeping it, so a later question
+    # is answered from what she already read instead of a fresh search.
+    # `query` is the moment-decision asking for a lookup; the point is
+    # that no line gets written.
+    if kind == SILENT_ACTION and query:
+        print(f"proactive: silently reading {query!r} in {channel_id}")
+        found = await gather(query, channel_id=channel_id)
+        note_decision(channel_id,
+                      f"silent read - {query}", now)
+        remember_read(channel_id, query)
+        await save_state(channel_id)
+        return ""
+
     # Look something up, so the line is about something real. The
     # moment-decision asked for it; this is where it happens.
     found = ""
     if query:
         print(f"proactive: looking up {query!r}")
-        found = await gather(query)
+        found = await gather(query, channel_id=channel_id)
 
     from prompts import voice_examples
 

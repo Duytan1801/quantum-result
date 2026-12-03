@@ -30,6 +30,8 @@ sys.path.insert(0, "/tmp/opencode")
 sys.path.insert(0, "/home/bandoc/Downloads/discord/groq-discord-bot")
 
 import context  # noqa: E402
+import os as _os  # noqa: E402
+import sys as _sys  # noqa: E402
 import modelcall  # noqa: E402
 import presence  # noqa: E402
 import prompts  # noqa: E402
@@ -216,11 +218,35 @@ async def main():
     print(f"the messages with no reply target: {len(loose)}")
     print()
 
-    for title, with_names in (("with the names", True),
-                               ("without the names", False)):
+    # Four arms, and the kinship rule is one of them. The rule is a
+    # deterministic settling in front of the scanner, so its effect can
+    # only be told apart from the scanner's own run-to-run movement by
+    # running the same sets with it and without it, interleaved, in the
+    # same process.
+    # Four arms, so the two variables can be told apart: the names in
+    # the history, and the kinship rule. A run with two arms that differ
+    # in both cannot say which of them did it.
+    #
+    # `ARMS=rule` runs only the rule arms, `ARMS=names` only the names
+    # ones - so the cell that is missing can be run on its own.
+    wanted = _os.environ.get("ARMS", "").strip().lower()
+    every = [("with the names, with the rule", True, True),
+             ("without the names, without the rule", False, False),
+             ("with the names, without the rule", True, False),
+             ("without the names, with the rule", False, True)]
+    if wanted == "rule":
+        arms = [a for a in every if a[2]]
+    elif wanted == "names":
+        arms = [a for a in every if not a[2]]
+    elif wanted == "only":
+        arms = every[:1] if every else []
+    else:
+        arms = every
+    for title, with_names, with_rule in arms:
         print("=" * 74)
         print(title)
         print("=" * 74)
+        _os.environ["KINSHIP_RULE"] = "1" if with_rule else "0"
 
         right = 0
         for want, i, row in labelled:
@@ -317,3 +343,4 @@ async def main():
 
 
 asyncio.run(main())
+

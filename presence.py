@@ -345,6 +345,19 @@ def question_shaped(text: str) -> bool:
     return any(word in _REQUEST_WORDS for word in words)
 
 
+def _kinship_rule_on() -> bool:
+    """Is the kinship rule settling messages in front of the scanner?
+
+    Read from the environment each time rather than cached, so the same
+    process can be run with it and without it - which is the only way to
+    tell a change the rule made from the scanner's own run-to-run
+    movement.
+    """
+    return os.getenv("KINSHIP_RULE", "1").strip().lower() not in ("0", "off",
+                                                                   "no",
+                                                                   "false")
+
+
 def _classifier_prompt(text: str, *, author_name: str, roster_line: str,
                        bot_name: str, chat_on: bool,
                        recent=(), reply_to: str = "",
@@ -750,15 +763,21 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
         from config import KINSHIP_TERMS
     except Exception:
         KINSHIP_TERMS = {}
-    kin_id, kin_name = kinship_address(
-        text, roster, terms=KINSHIP_TERMS, bot_names=bot_names,
-        bot_user_id=bot_user_id,
-        author_id=str(getattr(author, "id", "") or ""))
-    if kin_id:
-        return Decision(False,
-                        f"addressed to {kin_name} by kinship term, not "
-                        f"to the bot",
-                        shape="aside")
+    # A message somebody else in the room is addressed to, settled in
+    # code. It can be turned off, because a rule this close to the
+    # scanner is a rule that has to be able to be measured without
+    # itself - `KINSHIP_RULE=0`, and the same probe can score the
+    # pipeline with it and without it on one run.
+    if _kinship_rule_on():
+        kin_id, kin_name = kinship_address(
+            text, roster, terms=KINSHIP_TERMS, bot_names=bot_names,
+            bot_user_id=bot_user_id,
+            author_id=str(getattr(author, "id", "") or ""))
+        if kin_id:
+            return Decision(False,
+                            f"addressed to {kin_name} by kinship term, not "
+                            f"to the bot",
+                            shape="aside")
 
     # Nothing structural. Let the model read the room.
     hits = names_in(text, bot_names)
