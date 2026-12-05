@@ -412,6 +412,21 @@ async def test_a_follow_up_in_a_thread_the_bot_is_in():
         check_true("and it is a question, not a deep job",
                    decision.shape == "question")
 
+    # The question word goes at the front, or the message carries a
+    # question mark. Measured on the labelled set: allowing it anywhere
+    # caught "v la h chi can cho them nguoi approve" - Jade talking to
+    # Damian about an approval - because "can" is an English modal
+    # inside a Vietnamese sentence.
+    decision = await go("v la h chi can cho them nguoi approve", 60)
+    check_true("a question word in the middle of a Vietnamese sentence "
+               "is not a shape",
+               not decision.reply)
+    # And the gate and the front-word test are both needed: the gate
+    # alone lets the "can" through, and the front word alone lets
+    # "=))))???" through on its question mark.
+    check_true("the gate is what refuses a message with no letters",
+               not presence.question_shaped("=))))???"))
+
     # And the reactions, with the same setting - which is the whole
     # difference between this and "stop ur gibbering". The gate stands in
     # front of them: no letters, or nothing asked.

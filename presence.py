@@ -779,8 +779,18 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
     if (bot_spoke_seconds is not None
             and 0 <= bot_spoke_seconds < FOLLOW_UP_SECONDS
             and not reply_to):
-        later = {w.strip(".,!?") for w in text.lower().split()}
-        if _QUESTION_WORDS & later:
+        # And it has to be a question whose point is the sentence. Two
+        # tests, and both are needed: the gate says whether it is a
+        # question at all - a message with no letters in it is a face
+        # even when it ends in "?" - and the first word says whether the
+        # question is the point. "can" as a modal inside a Vietnamese
+        # sentence is neither. Measured on the labelled set: allowing a
+        # request word anywhere caught "v la h chi can cho them nguoi
+        # approve", and allowing only "?" caught "=))))???".
+        words = (text or "").lower().split()
+        if (words and question_shaped(text)
+                and (words[0].strip(".,!?") in _QUESTION_WORDS
+                     or "?" in text)):
             return Decision(True, "it goes on what the bot was just saying",
                             shape="question")
 
