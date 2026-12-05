@@ -450,6 +450,25 @@ recognise it and the model can. The leaky regex was removed rather than
 shipped: a rule that fires on one line in five is worse than no rule,
 because it looks like protection.
 
+### Answering a follow-up: 31 questions that were never answered
+
+The follow-up rule was measured on 50 labelled messages at **9 right, 0
+wrong**. Replayed over the whole room — **125 questions asked without
+naming the bot** — the rule answers **76 of them, and 31 of those 76 were
+never answered before.**
+
+The four misfires the first draft of the replay reported were the probe's
+own metric being wrong, not the rule: it called *the rule saying quiet
+while the log answered it* a misfire, but the rule is one path of four and
+the scanner and the deciding model still run after it. What matters is
+the other direction — the rule answering something the log shows was never
+answered — and that number is 31. Corrected, the misfires are 0.
+
+The 49 it leaves alone are, reading them back, mostly right: `=))))???`,
+`???`, `??`, `Ko sao ca`, `Whats this kind of question?`, and `i know how
+to read lol` are reactions and remarks to each other, not questions to the
+bot.
+
 ### The window was smaller than the rotation
 
 Read off the live room on the 4th of December: **89 unprompted lines in a
