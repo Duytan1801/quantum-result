@@ -836,9 +836,15 @@ async def test_reads_and_silent_actions():
     # six to eight lines - and the repeat check compared the new line with
     # the last FIVE. The window was smaller than the rotation, so the line
     # the check was compared with was always the wrong one.
-    check("the window covers two rotations", proactive.SAME_REMARK_WINDOW,
-          16)
-    check_true("and it is bigger than the number of topics in a rotation",
+    # Forty, not sixteen. Sixteen covered two rotations, and the room
+    # then showed a different shape: the bot re-opened two stories today
+    # that it had answered the day before. The Khmer Rouge answer was
+    # 24 of its own lines back - outside sixteen, inside forty - because
+    # the room went quiet for a day and then had a whole conversation in
+    # between. The window has to span conversations, not rotations.
+    check("the window spans conversations", proactive.SAME_REMARK_WINDOW,
+          40)
+    check_true("and it is bigger than two rotations",
                proactive.SAME_REMARK_WINDOW
                > proactive.SUBJECT_MEMORY * 2)
 

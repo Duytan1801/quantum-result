@@ -1016,10 +1016,14 @@ SUBJECT_REST_SECONDS = 2 * 3600
 # the last five, so the line it was compared with was always the wrong
 # one. The window was smaller than the rotation.
 #
-# Sixteen covers about two rotations of the busiest the room gets, and
-# the feed the check is given is the last thirty of the room anyway, so
-# there is no more to ask for.
-SAME_REMARK_WINDOW = 16
+# Sixteen covered about two rotations of the busiest the room gets, and
+# it was raised to forty when the room showed a different shape: the
+# bot re-opened two stories today that it had answered yesterday. The
+# Khmer Rouge answer was 24 of its own lines back - outside sixteen,
+# and inside forty. The room had gone quiet for a day and then had a
+# whole conversation in between, so the window has to span
+# conversations rather than rotations.
+SAME_REMARK_WINDOW = 40
 
 _SUBJECT_STOP = {
     "news", "story", "thing", "things", "talk", "update", "article",
