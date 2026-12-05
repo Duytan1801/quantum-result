@@ -469,6 +469,33 @@ The 49 it leaves alone are, reading them back, mostly right: `=))))???`,
 to read lol` are reactions and remarks to each other, not questions to the
 bot.
 
+### The repeat check was reading a quarter of each line
+
+The bot re-opened the rabies story on the 5th of December as if it had
+never said it. It had said it the day before, **eight of its own lines
+back**, in an answer 1141 characters long.
+
+The repeat check is fed the same thirty messages the classifier reads, and
+`_recent_messages` cuts every one of them to **300 characters**. The words
+that repeat shares with that answer — `virus` at character 342, `first` at
+374 — live past the cut. So the check compared the new line with the first
+quarter of the old one, found nothing in common, and called it a new
+subject.
+
+The feed for that check now comes from the **room's record at full length**
+(`_said_before`, in `main.py`), not from the truncated classifier window.
+
+| | the truncated feed | the room's record |
+|---|---|---|
+| the rabies answer came back | missed | **caught** |
+| the Khmer Rouge answer came back | missed | **caught** |
+| newly refused across the live record | — | 7 lines, all repeats |
+
+The seven are the "U YAPPIN ALOT" complaint in one number: the Twitch CEO,
+the Google Search agent, quantum-proof encryption and Character.AI were all
+said the day before and re-opened as if new. Two other lines the wider feed
+refuses are background-job output, which never goes through this check.
+
 ### The daughter register is checked, not asked for
 
 The prompt asked for it and the model did not keep it. Live, on the same

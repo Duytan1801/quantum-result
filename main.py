@@ -1737,6 +1737,11 @@ async def _tick_channel(cid: str, news, now: float) -> None:
         # own lines, so the people have to be in the window to begin
         # with - and they are the voice anchor, and the language.
         lines = await _recent_messages(channel, limit=30)
+        # And the repeat check's own window, at full length. The classifier's
+        # thirty messages are cut to three hundred characters each, which is
+        # right for deciding whether a laugh is for the bot and wrong for
+        # recognising an answer the bot gave yesterday.
+        said = await _said_before(channel)
         roster = await _channel_roster(cid, channel)
         own_name = bot_canonical_name(bot.user)
         own_aliases = tuple(n for n in bot_name_variants(bot.user)
@@ -1751,6 +1756,7 @@ async def _tick_channel(cid: str, news, now: float) -> None:
                 bot_aliases=own_aliases,
                 roster=roster,
                 lines=lines,
+                said_before=said,
                 people=roster_line(roster),
                 channel_name=getattr(channel, "name", cid),
                 now=now,
@@ -1761,6 +1767,51 @@ async def _tick_channel(cid: str, news, now: float) -> None:
             LAST_BOT_REPLY[cid] = time.time()
     except Exception as exc:
         print(f"proactive: could not speak in {cid}: {exc}")
+
+
+async def _said_before(channel, limit: int = 60) -> list[tuple[str, str]]:
+    """The bot's own recent lines in this channel, at full length.
+
+    The classifier's window is thirty messages and each one is cut to
+    three hundred characters, because thirty long answers is a lot of
+    context for a decision about a laugh. The repeat check needs
+    neither of those shortenings, and it found out the hard way.
+
+    Measured on the live room: the bot said the Milwaukee-protocol
+    answer a day, and eight of its own lines, before it re-opened the
+    rabies story as if it had never said it. That answer was 1141
+    characters long, and the words it shares with the repeat - "virus",
+    "first" - sit past character three hundred. So the check compared
+    the new line with the first quarter of the old one, found nothing
+    in common, and called it a new subject.
+
+    These are read from the room's own record rather than from Discord
+    again, so they are full length, they are local, and they cost no
+    extra API call.
+    """
+    channel_id = str(channel.id)
+    try:
+        from storage import db_get_history_all
+
+        rows = await db_get_history_all([f"channel:{channel_id}"])
+    except Exception as exc:
+        print(f"could not read the room's record for the repeat check: {exc}")
+        return []
+
+    out: list[tuple[str, str]] = []
+    for row in reversed(rows or []):
+        if row.get("role") != "assistant":
+            continue
+        if row.get("tool_calls"):
+            continue
+        text = (row.get("content") or "").strip()
+        if not text:
+            continue
+        out.append(("the bot", text))
+        if len(out) >= limit:
+            break
+    out.reverse()
+    return out
 
 
 def _tick_state() -> str:

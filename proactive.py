@@ -1710,6 +1710,7 @@ def repeats(text: str, lines, threshold: float = 0.8) -> bool:
 
 async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
                      bot_aliases=(), roster=None, lines=(),
+                     said_before=None,
                      people: str = "", channel_name: str = "",
                      now: float | None = None, news=None,
                      model: str = "") -> str:
@@ -1717,6 +1718,12 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
 
     Returns the message that was sent, or "" if nothing was. Every step
     of it can end in silence, and that is the normal outcome.
+
+    `said_before` is the bot's own recent lines, at full length, from the
+    room's record - what the repeat check compares a new line against.
+    The classifier's window is thirty messages cut to three hundred
+    characters each, and a long answer loses the words that would have
+    named it as the same subject again.
 
     `model` is the model this room chose with !model. The decision
     about whether to speak stays on NVIDIA - it is a scan of the room,
@@ -1774,7 +1781,15 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     human = [{"role": "user", "content": said}
              for who, said in lines if who != "the bot"]
     voice_lines = voice_examples(human, limit=3)
-    said_before = [said for who, said in lines if who == "the bot"]
+    # The bot's own lines, at full length, from the room's record. The
+    # thirty-message window is cut to three hundred characters a line
+    # and a long answer loses the words that would name it as the same
+    # subject again - which is how the rabies answer came back as a new
+    # subject eight of its own lines later. The room's record is fall
+    # back on when the caller did not read it.
+    if said_before is None:
+        said_before = [said for who, said in lines if who == "the bot"]
+    said_before = list(said_before or [])
     # What somebody asked for wins over what the room happens to be
     # saying now. The room asked for English, and the bot answered in
     # English and then went back to Vietnamese on the next line.
@@ -1815,7 +1830,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
 
     # The same remark twice is not a remark. If the model ignored the
     # instruction to move on, the line is dropped rather than posted.
-    if repeats(text, lines):
+    if repeats(text, [("the bot", s) for s in said_before]):
         print(f"proactive: dropping the line in {channel_id} - it repeats "
               f"what was already said")
         note_decision(channel_id, "dropped - it repeats what was already said",
@@ -1877,7 +1892,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
             note_decision(channel_id, f"dropped - {why}", now)
             await save_state(channel_id)
             return ""
-        if repeats(text, lines):
+        if repeats(text, [("the bot", s) for s in said_before]):
             print(f"proactive: dropping the line in {channel_id} - it repeats "
                   f"what was already said")
             note_decision(channel_id,

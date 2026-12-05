@@ -615,6 +615,7 @@ async def main():
     print("=" * 70)
     await test_reads_and_silent_actions()
     test_the_daughter_register_is_checked_not_asked_for()
+    test_the_repeat_check_reads_the_whole_line()
 
 
 
@@ -920,6 +921,69 @@ def test_the_daughter_register_is_checked_not_asked_for():
     # A line that says nothing about anybody has nothing to check.
     check("nothing in it means nothing wrong",
           partner_problem("") + dig_problem(""), "")
+
+
+
+def test_the_repeat_check_reads_the_whole_line():
+    print()
+    print("=" * 70)
+    print("THE REPEAT CHECK READS THE WHOLE LINE")
+    print("=" * 70)
+
+    # The live room, on the 5th of December. The bot re-opened the rabies
+    # story as if it had never said it. It had said it the day before,
+    # eight of its own lines back, in an answer 1141 characters long.
+    #
+    # The repeat check was fed the same thirty messages the classifier
+    # reads, and every one of them cut to three hundred characters. The
+    # words the repeat shares with that answer - "virus" at character
+    # 342, "first" at 374 - live past the cut, so the check compared the
+    # new line with the first quarter of the old one and found nothing in
+    # common.
+    answer = (
+        "the Milwaukee protocol is the experimental rabies treatment from "
+        "2004, made by Dr Rodney Willoughby at Children's Hospital of "
+        "Wisconsin in Milwaukee. he put Jeanna Giese - bitten by a bat, "
+        "sixteen years old, and already past the point any vaccine had "
+        "ever worked - into a chemically induced coma while her own immune "
+        "system started building antibodies, with ketamine, midazolam and "
+        "ribavirin holding the virus down and suppressing brain activity "
+        "so it could not damage her while she relearned to walk and talk. "
+        "the first survivors came out of it nearly killed by the treatment "
+        "itself and the numbers are murky: a handful of survivors out of "
+        "about a hundred attempts, with everything from the preview to "
+        "the patient's own account disagreeing on the details"
+    )
+    repeat = ("kinda wild they just put kids in a coma for rabies and hope "
+              "the virus burns out first")
+
+    # The answer is long enough that the shared words are past the cut.
+    check_true("the answer is longer than the classifier's window",
+               len(answer) > 300)
+    for word in ("virus", "first"):
+        check_true(f"and {word!r} is past character 300 in it",
+                   answer.lower().find(word) > 300)
+
+    # What the classifier's window holds of it, and what the whole
+    # answer holds of it.
+    short = [("the bot", answer[:300])]
+    whole = [("the bot", answer)]
+    check_true("the short feed does not see the repeat",
+               not proactive.repeats(repeat, short))
+    check_true("the whole answer does",
+               proactive.repeats(repeat, whole))
+
+    # And the caller that reads the room's record at full length is the
+    # one that makes the difference. The signature takes it, and it falls
+    # back to the classifier's window when it was not given any.
+    import inspect
+
+    params = inspect.signature(proactive.speak_once).parameters
+    check_true("speak_once takes the bot's own lines at full length",
+               "said_before" in params)
+    check_true("and it is used by the check",
+               "repeats(text, [(\"the bot\", s) for s in said_before])"
+               in inspect.getsource(proactive.speak_once))
 
 
 asyncio.run(main())
