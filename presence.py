@@ -60,6 +60,7 @@ import time
 from dataclasses import dataclass
 
 import modelcall
+import re
 from people import (addresses_bot, kinship_address, mentioned,
                     name_collisions, names_in, replies_to_bot)
 
@@ -94,6 +95,13 @@ _RETRY_DELAY = float(os.getenv("PRESENCE_RETRY_DELAY", "5.0"))
 # rest of a sentence to arrive, short enough that the person does not
 # think the bot ignored them.
 WAIT_SECONDS = float(os.getenv("PRESENCE_WAIT_SECONDS", "4"))
+
+# How long after the bot has spoken in a room a message still counts
+# as a follow-up to it. Twenty-five minutes: long enough for the room's
+# maths threads, which run one question every few minutes, and short
+# enough that the room going quiet for an afternoon is a new
+# conversation rather than an old one being continued.
+FOLLOW_UP_SECONDS = float(os.getenv("PRESENCE_FOLLOW_UP_SECONDS", "1500"))
 
 # The shapes a turn can be. They decide how long the reply should be.
 #
@@ -343,6 +351,14 @@ def question_shaped(text: str) -> bool:
     if words[0] in _QUESTION_START:
         return True
     return any(word in _REQUEST_WORDS for word in words)
+
+
+# The words that make a message a question or a request, gathered from
+# the two lists above. The follow-up rule needs them; the gate already
+# has them in two places and this is the third naming of the same words,
+# so they are one set rather than a list that can drift.
+_QUESTION_WORDS = frozenset(_QUESTION_START)
+_QUESTION_WORDS |= {word for word in _REQUEST_WORDS if " " not in word}
 
 
 def _kinship_rule_on() -> bool:
@@ -743,6 +759,30 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
 
     if replies_to_bot(message, bot_message_ids):
         return Decision(True, "replying to the bot")
+
+    # A follow-up in a thread the bot is in the middle of.
+    #
+    # The room's own log: Jade asks "Applications of stochastic process",
+    # the bot answers at length, and then "How about convex functions" -
+    # and the bot says nothing. Jade's complaint is that she has to call
+    # "lainnnn" to get an answer. Measured across the whole room, 122
+    # questions were asked without naming the bot and 75 of them were
+    # never answered.
+    #
+    # This is not a judgement, so it is not the model's. If the bot has
+    # just spoken in this room and the next message from this person has
+    # an answer in it, the thread is with the bot: answer it. The gate
+    # still stands in front of the laughs - a ":)))???" has no letters in
+    # it and never gets here - so this catches follow-ups and not
+    # reactions, which is the whole difference between this and the
+    # "stop ur gibbering" complaint.
+    if (bot_spoke_seconds is not None
+            and 0 <= bot_spoke_seconds < FOLLOW_UP_SECONDS
+            and not reply_to):
+        later = {w.strip(".,!?") for w in text.lower().split()}
+        if _QUESTION_WORDS & later:
+            return Decision(True, "it goes on what the bot was just saying",
+                            shape="question")
 
     # Some of the bot's names may also be somebody else's name in this
     # room - the bot is "lain2" and one of the people is called "Lain".

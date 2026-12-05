@@ -384,6 +384,36 @@ again…` — and it goes back **beside** the result, not instead of it, so the
 arguments still run and the model can correct on the next step. That is
 the retry, done as a message rather than as an exception.
 
+### Answering a follow-up, without waiting to be called
+
+Jade's complaint: *"i have to call lainnnn for it to answer."* Measured over
+the whole room — **122 questions asked without naming the bot, and 75 of
+them never answered.** Some were rightly ignored ("=))))???", "???"), but
+among the unanswered were "How about convex functions", asked immediately
+after the bot had explained stochastic processes at length.
+
+That is not a judgement, so it stopped being the model's. If the bot has
+spoken in this room within the last twenty-five minutes and the next message
+has a question or a request in it, the thread is with the bot and it is
+answered — structurally, in `presence.decide()`.
+
+The gate is what keeps this from being the "stop ur gibberish" complaint
+again, and it was measured in both directions:
+
+| the message, with the bot having just spoken | before | now |
+|---|---|---|
+| `How about convex functions` | quiet | **answer** |
+| `What is cathode and anode, whats the difference` | quiet | **answer** |
+| `Why trump got a good negotiation` | quiet | **answer** |
+| `=))))???`, `Lol`, `=)))))))))))))`, `ukm`, `ok`, `yes` | quiet | **quiet** |
+| the same question after an hour of quiet | quiet | quiet (a new conversation) |
+
+And the note the deciding model reads was reordered at the same time: a
+question with an answer in it now comes *first* in what counts as "for
+Lain", with the room's own missed questions as the examples, because a bare
+maths question was reading as "about the room in general". That moved 3 of
+the 5 measured misses to answered, with every reaction still quiet.
+
 ### The news was the escape hatch, and that is why it did not feel like her
 
 Read off the live room: **89 unprompted lines in a day and a half, 57 of

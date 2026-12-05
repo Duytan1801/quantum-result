@@ -656,27 +656,41 @@ def decide_note(reply: str = "") -> str:
         facts +
         "Before you write anything, decide this: is the LAST message in the "
         "conversation for Lain?\n"
-        "It is for Lain when:\n"
+        # The order matters, and it used to be wrong. A question with an
+        # answer in it is the first thing the room sends that is not for
+        # anybody in particular - and it is the one the deciding model was
+        # refusing. Measured on the live room: 122 questions asked without
+        # naming the bot, 75 never answered, and among them "how about
+        # convex functions", "what is cathode and anode", "what happened
+        # to the bank and the KHR" - each of them a real question in a
+        # thread the bot had just been answering. The model read "about
+        # the room in general" over the top of them.
+        "It is for Lain when - and this is the first thing to check:\n"
+        "- it asks a question that has an answer, or asks for something to "
+        "be done. A fact, a number, a date, a definition, the weather, a "
+        "paper, maths, code, a file, a calculation, a search. It does not "
+        "have to name Lain and it does not have to be in English: 'how "
+        "about convex functions', 'what is cathode and anode', 'what "
+        "happened to the bank and the KHR', 'sao a lai cho lain kha nang "
+        "nhin v'. Somebody in a room asking a question out loud is asking "
+        "the room, and Lain is in it.\n"
         "- it is about Lain - what Lain said, whether Lain read the messages, "
         "what Lain is doing now, whether Lain is there, what Lain just did, "
         "what Lain thinks. A question about what Lain has seen is a question "
         "for Lain, even when it does not use Lain's name: 'did u read all my "
         "message', 'what did u just say', 'are u there'.\n"
-        "- it asks Lain to do something - a fact, a date, the weather, a "
-        "paper, code, a file, a calculation, a search.\n"
-        "- it is somebody telling Lain how they are, or talking about their "
-        "day.\n"
         "- it goes on something Lain was talking about - Lain asked a question "
         "and this is the answer, or Lain said something and this is about "
         "the same thing. A short request for what Lain has just done - "
         "'tell me', 'and?', 'so?' - is for Lain when Lain has just spoken "
         "or looked something up.\n"
+        "- it is somebody telling Lain how they are, or talking about their "
+        "day.\n"
         "It is NOT for Lain when:\n"
         "- the other people in the room are talking to each other, and this "
         "is between them;\n"
         "- it is about somebody else in the room, or about the room in "
-        "general, and nothing in it is about Lain or about anything Lain "
-        "has seen;\n"
+        "general, and nothing in it asks a question or asks for anything;\n"
         "- it is about Lain in the third person - 'the bot is slow today', "
         "'lain2 hôn đấy' - rather than to Lain.\n"
         "If it is NOT for Lain, your entire reply must be the single word "

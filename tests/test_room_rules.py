@@ -357,6 +357,81 @@ async def test_the_kinship_terms_are_checked():
                                [("jade_m8", "em")]), "")
 
 
+async def test_a_follow_up_in_a_thread_the_bot_is_in():
+    print()
+    print("=" * 70)
+    print("A FOLLOW-UP IN A THREAD THE BOT IS IN")
+    print("=" * 70)
+
+    # Jade's complaint: she has to call "lainnnn" to get an answer.
+    # Measured over the whole room: 122 questions were asked without
+    # naming the bot, and 75 of them were never answered. Among them
+    # "How about convex functions" - asked right after the bot had
+    # explained stochastic processes at length.
+    #
+    # This is not a judgement, so it is not the model's.
+    import presence
+
+    roster = [{"id": "909453181916938301", "name": "jade_m8",
+               "plain": "jade_m8"},
+              {"id": "1499211380052721684", "name": "Lain", "plain": "Lain"}]
+    jade = "909453181916938301"
+
+    class M:
+        def __init__(self, text):
+            self.content = text
+            self.id = f"fu-{abs(hash(text)) % 99999}"
+            self.author = type("A", (), {"bot": False, "id": jade,
+                                         "name": "jade_m8",
+                                         "display_name": "jade_m8"})()
+            self.reference = None
+
+    recent = [("jade_m8", "Applications of stochastic process"),
+              ("the bot", "Applications of stochastic processes are used in..."),
+              ("jade_m8", "How about extremal events")]
+
+    async def go(text, spoke):
+        return await presence.decide(
+            M(text), is_dm=False, shared=True,
+            bot_user_id="1569644550899630112", bot_names=("lain", "lain2"),
+            bot_message_ids=set(), chat_on=True, roster=roster,
+            author_name="jade_m8", roster_line="jade_m8, Lain",
+            bot_name="Lain", recent=recent, reply_to="",
+            bot_spoke_seconds=spoke, awaiting_reply_seconds=None,
+            final=True, cache_extra=f"fu:{abs(hash(text)) % 9999}")
+
+    # The thread continues, the bot just spoke, and the next message is a
+    # question with an answer in it: it is for the bot.
+    for text in ("How about convex functions",
+                 "What is cathode and anode, whats the difference between them?",
+                 "Why trump got a good negotiation but the market is down",
+                 "What happened to the bank and the KHR?"):
+        decision = await go(text, 60)
+        check_true(f"{text[:38]!r} is answered when the bot just spoke",
+                   decision.reply)
+        check_true("and it is a question, not a deep job",
+                   decision.shape == "question")
+
+    # And the reactions, with the same setting - which is the whole
+    # difference between this and "stop ur gibbering". The gate stands in
+    # front of them: no letters, or nothing asked.
+    for text in ("=))))???", "Lol", "=)))))))))))))", "ukm",
+                 "Im yappin alot", "Thats the point", "ok", "yes"):
+        decision = await go(text, 60)
+        check_true(f"{text[:34]!r} is still left alone",
+                   not decision.reply)
+
+    # After an hour it is a new conversation, not a continuation.
+    decision = await go("How about convex functions", 3600)
+    check_true("an hour later it is not a follow-up",
+               not decision.reply
+               or "goes on what" not in (decision.reason or ""))
+
+    # And the window is a setting, so the room can have a different one.
+    check("the window is twenty-five minutes",
+          int(presence.FOLLOW_UP_SECONDS), 1500)
+
+
 async def test_the_room_is_read_before_the_web():
     print()
     print("=" * 70)
@@ -988,6 +1063,7 @@ async def run_tests():
     await test_the_wait_grows_when_nobody_answers()
     await test_the_room_can_stop_the_bot()
     await test_the_room_can_ask_for_a_language()
+    await test_a_follow_up_in_a_thread_the_bot_is_in()
     await test_the_kinship_terms_are_checked()
     await test_the_room_is_read_before_the_web()
     test_the_same_remark_is_caught()
