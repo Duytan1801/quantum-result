@@ -822,4 +822,36 @@ async def test_reads_and_silent_actions():
     proactive.STATE.pop(channel, None)
 
 
+    print()
+    print("=" * 70)
+    print("THE WINDOW IS BIGGER THAN THE ROTATION")
+    print("=" * 70)
+
+    # The live room, on the 4th of December: 89 unprompted lines in a day
+    # and a half, and 49 of them the same five news stories said over. Jade's
+    # "U YAPPIN ALOT" is in the log with it.
+    #
+    # The reason was arithmetic. The bot works through about six topics at
+    # roughly twenty-minute intervals, so the same story comes round every
+    # six to eight lines - and the repeat check compared the new line with
+    # the last FIVE. The window was smaller than the rotation, so the line
+    # the check was compared with was always the wrong one.
+    check("the window covers two rotations", proactive.SAME_REMARK_WINDOW,
+          16)
+    check_true("and it is bigger than the number of topics in a rotation",
+               proactive.SAME_REMARK_WINDOW
+               > proactive.SUBJECT_MEMORY * 2)
+
+    # And the checks actually use it, both of them: the model that reads the
+    # line against the ones before it, and the word-level one.
+    import inspect
+
+    src_text = inspect.getsource(proactive._same_remark)
+    check_true("the self-check uses the window",
+               "[-SAME_REMARK_WINDOW:]" in src_text)
+    check_true("and so does the word check",
+               inspect.getsource(proactive.repeats).count(
+                   "[-SAME_REMARK_WINDOW:]") >= 1)
+
+
 asyncio.run(main())

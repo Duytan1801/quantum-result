@@ -384,6 +384,29 @@ again…` — and it goes back **beside** the result, not instead of it, so the
 arguments still run and the model can correct on the next step. That is
 the retry, done as a message rather than as an exception.
 
+### The window was smaller than the rotation
+
+Read off the live room on the 4th of December: **89 unprompted lines in a
+day and a half, of which 49 were the same five news stories said over** —
+the chat-history auction, the Twitch/Clancy cuts, the Character.AI sale,
+quantum-proof encryption, the Google agent. Jade's *"U YAPPIN ALOT"* is in
+the log with it.
+
+The cause was arithmetic, not personality. The bot works through about six
+topics at roughly twenty-minute intervals, so the same story comes round
+every six to eight lines. The repeat check compared the new line with the
+**last five** of the bot's own — so the line it was compared with was
+always the wrong one. The window was smaller than the rotation.
+
+`SAME_REMARK_WINDOW` is sixteen, which covers two rotations. Measured on
+the real pairs: the three repeats that were being posted as new are now
+caught (`SAME: 'day-old LLC buying chats'`, `'a day-old LLC buying all the
+chat histories'`, `'LLC buyer anonymity'`), and the genuinely new lines
+still come back NEW — budget PC dead by 2028, the bot's own *"i should stop
+yapping"*, the Parasocial-act line, the Clancy timing line. The one the
+wider window flags is the bot's self-correction about having just repeated
+itself, which is debatable rather than clearly wrong.
+
 ### The raw answers, read deliberately
 
 The Q5 defect was found by reading the scanner's *raw* answer rather than

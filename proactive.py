@@ -1005,6 +1005,22 @@ READ_MEMORY = 6
 # be short without the bot repeating itself.
 SUBJECT_REST_SECONDS = 2 * 3600
 
+# How many of the bot's own lines the repeat checks look back over.
+#
+# Five was too few, and the room proved it: measured on the live room on
+# the 4th of December, the bot said the same five news stories 49 times
+# in a day and a half, and Jade's "U YAPPIN ALOT" is in the log with
+# it. The reason is arithmetic. The bot works through about six topics
+# at roughly twenty-minute intervals, so the same story comes round
+# every six to eight lines - and the check compared the new line with
+# the last five, so the line it was compared with was always the wrong
+# one. The window was smaller than the rotation.
+#
+# Sixteen covers about two rotations of the busiest the room gets, and
+# the feed the check is given is the last thirty of the room anyway, so
+# there is no more to ask for.
+SAME_REMARK_WINDOW = 16
+
 _SUBJECT_STOP = {
     "news", "story", "thing", "things", "talk", "update", "article",
     "report", "latest", "today", "connection", "asset", "stuff",
@@ -1123,7 +1139,7 @@ async def _same_remark(line: str, said_before, bot_name: str = "Lain") -> str:
     as well: a bot that is silent because a filter failed is worse than
     a bot that says one line too many.
     """
-    before = [str(s).strip() for s in (said_before or []) if str(s).strip()][-5:]
+    before = [str(s).strip() for s in (said_before or []) if str(s).strip()][-SAME_REMARK_WINDOW:]
     if not before:
         return ""
     listing = "\n".join(f"- {s[:200]}" for s in before)
@@ -1647,7 +1663,7 @@ def repeats(text: str, lines, threshold: float = 0.8) -> bool:
     if not new:
         return False
     said_before = [said for who, said in (lines or ()) if who == "the bot"]
-    for said in said_before[-4:]:
+    for said in said_before[-SAME_REMARK_WINDOW:]:
         old = _words(said)
         if not old:
             continue
@@ -1657,7 +1673,7 @@ def repeats(text: str, lines, threshold: float = 0.8) -> bool:
         if len(new & old) / len(new) >= threshold:
             return True
     # And the same remark in different words.
-    for said in said_before[-4:]:
+    for said in said_before[-SAME_REMARK_WINDOW:]:
         if same_story(text, said):
             return True
     return False
