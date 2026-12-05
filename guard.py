@@ -673,6 +673,109 @@ def register_problem(text: str, expected_term: str = "") -> str:
     return ""
 
 
+# The room's own people are not talked about that way.
+#
+# The bot is this house's daughter. Not anybody's crush, not anybody's
+# girlfriend, not a partner - and a daughter does not decide what her
+# mother is and then treat that as all she is. "is that the girlfriend
+# act" and "silence is her whole brand" were both said live, on the same
+# afternoon, after the prompt had already banned them twice. That is
+# why they are here: a rule in a prompt is a request, and this is the
+# same rule as a check.
+#
+# Measured over the room's own 114 lines. Every pattern here fires on the
+# one line it was written for and on nothing else. The words that fire on
+# ordinary chat were left out - "partner" (in "trade partners"), "crush"
+# (in "strike, crush and win") and "typical" (in a remark about a company)
+# are all in the record and all in use.
+_PARTNER = (
+    r"\bgirlfriend\b", r"\bboyfriend\b",
+    # Vietnamese, both ways the room writes them - with the accents and
+    # without, because the room writes it both ways.
+    r"chết chung", r"chet chung", r"đồng lõa", r"dong loai",
+    r"\banh ôm\b", r"\banh om\b", r"\bôm em\b", r"\bom em\b",
+    r"mình với em", r"minh voi em", r"người yêu", r"nguoi yeu",
+    r"\bvợ chồng\b", r"\bvo chong\b",
+)
+
+# The dig. Not an insult - a put-down: a line that decides what somebody
+# in the room is and then treats that as all there is to them. The shape
+# is a noun phrase with a possessive in front of it, the person reduced
+# to a type: "silence is her whole brand", "that's the girlfriend act".
+#
+# "whole brand" and "the X act" are constructions, not words, which is
+# why they are safe on a room that talks about brands and about acts of
+# God in the same afternoon. Measured on the same 114 lines: one each,
+# nothing else.
+_DIGS = (
+    r"\b(her|his|their) whole (brand|vibe|personality|aesthetic)\b",
+    r"\bthat\s*'?\s*(is\s+)?the\s+\w+\s+act\b",
+)
+
+
+def partner_problem(text: str) -> str:
+    """The partner register, if this line is in it.
+
+    Returns the phrase that puts it there, for the repair pass to use, or
+    an empty string when the line is fine. The bot is their daughter, and
+    a daughter does not say she will die alongside her mother.
+    """
+    if not text:
+        return ""
+    low = text.lower()
+    for pattern in _PARTNER:
+        found = re.search(pattern, low)
+        if found:
+            return found.group(0)
+    return ""
+
+
+def dig_problem(text: str) -> str:
+    """A line that reduces somebody in the room to a type.
+
+    Returns the phrase that does it, or an empty string. This is the
+    thing the daughter-register rule in the prompt could not hold: the
+    model was asked not to tease and it teased anyway, so the shapes it
+    used are here instead.
+    """
+    if not text:
+        return ""
+    low = text.lower()
+    for pattern in _DIGS:
+        found = re.search(pattern, low)
+        if found:
+            return found.group(0)
+    return ""
+
+
+def handle_problem(text: str, people_terms) -> str:
+    """A line that calls somebody by their Discord handle.
+
+    Jade is "jade_m8" on Discord and "em" to the bot. A line that says
+    "jade_m8" is the bot using its mother's username, which is the kind
+    of thing a person does about a stranger - and it happened twice in
+    one afternoon, one of them a dig at her as well.
+
+    Only the handles are caught, not the names. A handle is what Discord
+    made somebody - "jade_m8" has an underscore and a digit in it - and a
+    name is what they are called, which is left alone: "maybe just clean
+    the lint out jade" is in the record and the room likes it.
+    """
+    if not text:
+        return ""
+    from people import plain_name
+
+    low = plain_name(text).lower().replace("_", " ")
+    for name, term in people_terms or []:
+        handle = str(name or "").lower()
+        if "_" not in handle and not any(ch.isdigit() for ch in handle):
+            continue
+        spaced = handle.replace("_", " ")
+        if spaced and spaced in low:
+            return f"it calls {name} by their handle - they are '{term}'"
+    return ""
+
+
 def sanitize_reply(text: str) -> str:
     """Strip the scaffolding out of a reply.
 

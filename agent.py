@@ -1726,9 +1726,22 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
         expected_term = ""
 
     try:
-        from guard import register_problem
+        from guard import dig_problem, partner_problem, register_problem
 
         problem = register_problem(answer, expected_term)
+        # The prompt asks for the daughter register and the model
+        # occasionally answers as a girlfriend or as somebody taking a
+        # rise out of Jade. Both were said live after the prompt had
+        # banned them, so the same rule is checked here as a rule and
+        # not only as a request.
+        if not problem:
+            problem = partner_problem(answer)
+            if problem:
+                problem = f"partner register ({problem})"
+        if not problem:
+            problem = dig_problem(answer)
+            if problem:
+                problem = f"reduces somebody in the room to a type ({problem})"
     except Exception as exc:
         logger.error(f"the register check failed: {exc}")
         problem = ""

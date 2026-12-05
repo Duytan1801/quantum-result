@@ -1461,7 +1461,8 @@ def check_line(text: str, roster=None) -> tuple[bool, str]:
 
     Returns (yes, why-not).
     """
-    from guard import (kinship_mix, kinship_wrong_person, register_problem,
+    from guard import (dig_problem, handle_problem, kinship_mix,
+                       kinship_wrong_person, partner_problem, register_problem,
                        sanitize_reply)
     from prompts import proactive_examples
 
@@ -1491,9 +1492,29 @@ def check_line(text: str, roster=None) -> tuple[bool, str]:
     # And the person named in the line has to be called by their own
     # term: Jade is "em", Damian is "anh". A line that names somebody
     # and then calls them by the other one is wrong.
-    wrong = kinship_wrong_person(text, _roster_terms(roster))
+    people = _roster_terms(roster)
+    wrong = kinship_wrong_person(text, people)
     if wrong:
         return False, wrong
+
+    # Never by the handle. Jade is "jade_m8" on Discord and "em" here;
+    # a line that says "jade_m8" is the bot using its mother's username.
+    # It happened twice in one afternoon and the room complained about
+    # the register, so it stopped being the prompt's job.
+    handle = handle_problem(text, people)
+    if handle:
+        return False, handle
+
+    # And the two things the daughter-register rule in the prompt could
+    # not hold on its own: the partner register ("is that the girlfriend
+    # act") and the put-down ("silence is her whole brand"). Both were
+    # said live, on the same afternoon, after the prompt had banned them.
+    partner = partner_problem(text)
+    if partner:
+        return False, f"it is in the partner register ({partner})"
+    dig = dig_problem(text)
+    if dig:
+        return False, f"it reduces somebody in the room to a type ({dig})"
 
     # The examples in the prompt are there for the tone. A model asked to
     # continue a transcript will sometimes continue it with one of them

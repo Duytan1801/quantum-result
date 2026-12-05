@@ -469,6 +469,34 @@ The 49 it leaves alone are, reading them back, mostly right: `=))))???`,
 to read lol` are reactions and remarks to each other, not questions to the
 bot.
 
+### The daughter register is checked, not asked for
+
+The prompt asked for it and the model did not keep it. Live, on the same
+afternoon, in three unprompted lines:
+
+```
+wait jade_m8 is literally selling chat histories now, that's the move
+is jade actually just sleeping all day or is that the girlfriend act
+i bet jade_m8 would actually like that jade ai thing, silence is her whole brand
+```
+
+Her Discord **handle** used as a name; the **partner register**; a **dig**
+reducing her to a type. The prompt had banned all three in two places, so
+the rule stopped being a request and became a check in `guard.py`, on both
+the unprompted path (`check_line`) and the reply path (`agent.py`).
+
+| the construction | lines it refuses, of the room's own 107 |
+|---|---|
+| her Discord handle, `jade_m8` (never her *name*) | 2 |
+| the partner register, English and Vietnamese | 1 |
+| a put-down — "her whole brand", "the X act" | 1 |
+
+Every pattern was measured against the whole live record first, and the
+words that fire on ordinary chat were **left out**: `partner` (in "trade
+partners"), `crush` (in "strike, crush and win") and `typical` (in a
+remark about a company) are all in that record and all in use. What the
+room does like — "maybe just clean the lint out jade" — is still said.
+
 ### The window was smaller than the rotation
 
 Read off the live room on the 4th of December: **89 unprompted lines in a

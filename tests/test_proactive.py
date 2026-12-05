@@ -614,6 +614,7 @@ async def main():
     print()
     print("=" * 70)
     await test_reads_and_silent_actions()
+    test_the_daughter_register_is_checked_not_asked_for()
 
 
 
@@ -858,6 +859,67 @@ async def test_reads_and_silent_actions():
     check_true("and so does the word check",
                inspect.getsource(proactive.repeats).count(
                    "[-SAME_REMARK_WINDOW:]") >= 1)
+
+
+def test_the_daughter_register_is_checked_not_asked_for():
+    print()
+    print("=" * 70)
+    print("THE DAUGHTER REGISTER IS CHECKED, NOT ASKED FOR")
+    print("=" * 70)
+
+    # The prompt asks for the daughter register and the model occasionally
+    # answers as a girlfriend, or as somebody taking a rise out of Jade.
+    # Both were said live on the same afternoon, after the prompt had
+    # already banned them twice - which is why the rule is now a check.
+    from guard import dig_problem, partner_problem
+
+    roster = [{"id": "909453181916938301",
+               "name": "\U0001d6a3\U0001d629_\U0001d4be\U0001d4b8",
+               "plain": "jade_m8"}]
+
+    # The three lines the room actually got, and what was wrong with each.
+    live = [
+        ("wait jade_m8 is literally selling chat histories now",
+         "it calls jade_m8 by their handle - they are 'em'"),
+        ("is jade actually just sleeping all day or is that the "
+         "girlfriend act", "it is in the partner register (girlfriend)"),
+        ("i bet jade_m8 would actually like that jade ai thing, "
+         "silence is her whole brand",
+         "it calls jade_m8 by their handle - they are 'em'"),
+    ]
+    for line, want in live:
+        ok, why = proactive.check_line(line, roster)
+        check_true(f"{line[:40]!r} is not posted", not ok)
+        check(f"and the reason is the right one", why, want)
+
+    # And a name is not a handle. The room likes "maybe just clean the
+    # lint out jade" and it is in the record; what she does not get
+    # called is her username. Measured over the room's own 107 lines:
+    # these checks refuse three of them and nothing else.
+    for line in ("maybe just clean the lint out jade",
+                 "clancy stepping down right before cutting four hundred "
+                 "jobs is some timing, jade",
+                 "what the heck is that sound"):
+        ok, why = proactive.check_line(line, roster)
+        check_true(f"{line[:40]!r} is still posted ({why})", ok)
+
+    # The same two rules on the reply side, not only the unprompted one.
+    check("a reply with neither says so",
+          partner_problem("maybe just clean the lint out jade"), "")
+    check_true("the partner register is named where it is",
+               partner_problem("is that the girlfriend act") == "girlfriend")
+    check_true("and so is the Vietnamese one",
+               partner_problem("e khóc đi rồi anh ôm") == "anh ôm")
+    check_true("a dig is named where it is",
+               dig_problem("silence is her whole brand") == "her whole brand")
+    check_true("and 'that's the X act' is a dig",
+               "act" in dig_problem("is that the girlfriend act"))
+    check("and a normal line has neither",
+          dig_problem("that lint trap has not been touched in months"), "")
+
+    # A line that says nothing about anybody has nothing to check.
+    check("nothing in it means nothing wrong",
+          partner_problem("") + dig_problem(""), "")
 
 
 asyncio.run(main())
