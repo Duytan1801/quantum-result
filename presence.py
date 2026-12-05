@@ -308,6 +308,12 @@ _QUESTION_START = {
     "hows", "tell", "give", "show", "explain", "pls", "plz", "please",
     "help", "check", "look", "find", "search", "read", "run", "plot",
     "draw", "send", "make", "gimme", "lemme", "wanna", "want", "need",
+    # The room writes its questions in contractions: "wdym" is "what do
+    # you mean", and it is a question. The gate refused it and the room
+    # got nothing - one of the three errors in the confirming run of
+    # the 30th of November.
+    "wdym", "wyd", "wdyt", "wdut", "wru", "hru", "hbu", "wydn",
+    "whatchu", "whatchoo", "whatd", "whyd", "howd", "mfw",
 }
 
 # A request anywhere in the message, not only at the front: "pls", "tell

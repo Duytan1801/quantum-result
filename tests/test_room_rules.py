@@ -927,6 +927,28 @@ def test_the_deciding_model_is_told_who_the_message_is_for():
                "Before you write anything, decide this" in to_other)
 
 
+def test_the_room_writes_its_questions_in_contractions():
+    print()
+    print("=" * 70)
+    print("THE ROOM WRITES ITS QUESTIONS IN CONTRACTIONS")
+    print("=" * 70)
+
+    # "wdym" is "what do you mean", and it is a question. The gate
+    # refused it, the room got nothing, and it was one of the three
+    # errors in the confirming run.
+    from presence import question_shaped
+
+    for text in ("wdym", "wyd", "hbu", "wru", "whatchu", "whyd"):
+        check_true(f"{text!r} is a question", question_shaped(text))
+
+    # And the statements that are not questions stay refused - "idk" is
+    # "i don't know", which is an answer, and a gate that lets it
+    # through answers every shrug in the room.
+    for text in ("idk", "idc", "Lol", "ukm", "ok", "yes", "=))))???",
+                 "Thats the point"):
+        check_true(f"{text!r} is not a question", not question_shaped(text))
+
+
 def test_the_gate_in_front_of_the_deciding_model():
     print()
     print("=" * 70)
@@ -1089,6 +1111,7 @@ async def run_tests():
     await test_the_line_is_written_again_when_it_is_the_same_remark()
     test_the_room_keeps_who_said_what()
     test_the_deciding_model_is_told_who_the_message_is_for()
+    test_the_room_writes_its_questions_in_contractions()
     test_the_gate_in_front_of_the_deciding_model()
     test_the_deciding_model_is_asked_about_the_right_messages()
     test_a_kinship_term_settles_who_the_message_is_for()
