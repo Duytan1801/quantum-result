@@ -384,6 +384,42 @@ again…` — and it goes back **beside** the result, not instead of it, so the
 arguments still run and the model can correct on the next step. That is
 the retry, done as a message rather than as an exception.
 
+### The news was the escape hatch, and that is why it did not feel like her
+
+Read off the live room: **89 unprompted lines in a day and a half, 57 of
+them describing a news event and 5 naming a person.** The room's "U YAPPIN
+ALOT" is in the log with it. Nearly every line had the same shape — a
+headline with a judgement bolted on the end, nobody addressed: *"the ceo
+quit and they're already cutting 400 people, that's brutal"*.
+
+The cause was a sentence in the decision prompt, and it was mine. When a
+subject had been used and the model was told to move on, the prompt offered
+its escape hatch as *"...or say something about today's news instead."* So
+every repeat was answered with the feed, and when the feed ran out the bot
+repeated the feed.
+
+The prompt now sends it the other way: move on to **something about one of
+them** — what they are doing, what they said earlier, something odd to ask
+them — and the news is the last resort, said only when it connects to what
+somebody is dealing with, and then the line is about *them* and the thing
+rather than the headline. `"X happened, that's wild"` is named for what it
+is: a caption, not a remark.
+
+Three deterministic checks were tried against the room's own 89 lines and
+measured before being dropped, which is worth recording rather than
+forgetting:
+
+| the check | what it did |
+|---|---|
+| the closing-evaluation-clause regex | caught 1 of 5 captions |
+| no person in the line, and no question | refused 55 of 89, but the survivors were still captions with a generic "your" |
+| a remark about a third party | touched 2 of 50 |
+
+A caption is a *genre*, not a grammar — which is why the regex could not
+recognise it and the model can. The leaky regex was removed rather than
+shipped: a rule that fires on one line in five is worse than no rule,
+because it looks like protection.
+
 ### The window was smaller than the rotation
 
 Read off the live room on the 4th of December: **89 unprompted lines in a
