@@ -618,6 +618,7 @@ async def main():
     test_the_repeat_check_reads_the_whole_line()
     test_a_refused_line_means_say_something_else()
     test_the_moment_decision_is_scored()
+    test_the_moment_decision_is_told_what_she_already_read()
 
 
 
@@ -1111,6 +1112,39 @@ def test_the_moment_decision_is_scored():
                "<1-5> | <which motivation>" in src)
     check_true("and it names the floor to the model",
                "the floor is 4" in src)
+
+
+
+def test_the_moment_decision_is_told_what_she_already_read():
+    print()
+    print("=" * 70)
+    print("THE DECISION IS TOLD WHAT SHE ALREADY READ")
+    print("=" * 70)
+
+    # The live room, on the 6th: six `proactive_read` rows one after
+    # another between 05:22 and 05:32, every one of them the same
+    # subject. `state.reads` held all six. No prompt ever saw the list -
+    # `remember_read` promises "so the moment decision can be told what
+    # she has already read today", and it was written and never read.
+    import inspect
+
+    src = inspect.getsource(proactive.decide_moment)
+    check_true("the decision takes the list of reads",
+               "reads=()," in src)
+    check_true("and tells the model what it already knows",
+               "You have already read these up" in src)
+    check_true("and tells it not to read them again",
+               "Do not read any of them again" in src)
+    check_true("and to say QUIET when that is all that is left",
+               "say QUIET" in src)
+
+    # And both callers hand the list over, so neither the first look nor
+    # the one after a refusal goes back to the same story.
+    once = inspect.getsource(proactive.speak_once)
+    check_true("the first decision is given the reads",
+               once.count("reads=state.reads") >= 1)
+    check_true("and so is the one after a refusal",
+               once.count("reads=state.reads") >= 2)
 
 
 asyncio.run(main())

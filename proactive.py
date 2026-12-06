@@ -1321,6 +1321,7 @@ async def _same_remark(line: str, said_before, bot_name: str = "Lain") -> str:
 async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                         lines, now: float, news=None,
                         idle_minutes=None, subjects=(), avoid: str = "",
+                        reads=(),
                         stamps=()) -> tuple[str, str, str]:
     """Does the bot have something it wants to say?
 
@@ -1367,6 +1368,19 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                 + ". Do not pick one of them, and do not pick another angle "
                 "on the same story. Pick something else entirely, or say "
                 "QUIET.\n"
+            )
+        if reads:
+            # What she has already read up in this room. The list was kept
+            # for exactly this and was never handed over, so she read the
+            # same thing six times in fifteen minutes - clear in the room's
+            # own record, six `proactive_read` rows one after another, all
+            # of them the same subject.
+            ask += (
+                "\nYou have already read these up in this room, so you "
+                "already know them: "
+                + ", ".join(str(r) for r in reads[-READ_MEMORY:])
+                + ". Do not read any of them again. If the only thing left "
+                "to read is something you have already read, say QUIET.\n"
             )
         if avoid:
             ask += (
@@ -1921,6 +1935,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         subjects=[clean_subject(s, _roster_terms(roster))
                       for s in state.subjects],
         stamps=state.subject_stamps,
+        reads=state.reads,
     )
     if not kind:
         print(f"proactive: staying quiet in {channel_id} - nothing worth saying")
@@ -2045,6 +2060,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
                       for s in list(state.subjects) + [target]],
             avoid=text,
             stamps=list(state.subject_stamps) + [time.time()],
+            reads=state.reads,
         )
         if not kind2:
             print(f"proactive: nothing else worth saying in {channel_id} - "
