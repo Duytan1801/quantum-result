@@ -66,6 +66,7 @@ The research behind those choices, and what each one changed here:
 """
 
 import asyncio
+import os
 import re
 import time
 
@@ -936,13 +937,65 @@ And this is the one that matters most: a general remark about the same broad thi
 But that is about the general remark, not about the room. If the room is talking about AI, that does not make the room a subject - the subject is the specific thing in it: what somebody said about it, what they are dealing with, what went wrong, what they are waiting for. "its learning" and "the AI cannot learn text properly" are subjects; "AI content" is not. Say the specific thing, or say nothing - but do not go quiet just because the room happens to be talking about something broad.
 
 Answer on one line, in exactly this form:
-SPEAK <kind> | <the subject, in a few words> | <what to look up>
+SPEAK <kind> | <the subject, in a few words> | <what to look up> | <1-5> | <which motivation>
 QUIET <why not>
+
+The two extra parts are how strongly you want to say this, and which of the
+eight motivations it is:
+
+  5 - you would interrupt to say it
+  4 - you want the turn as soon as it comes round
+  3 - you are fine either way
+  2 - only if nobody else has spoken for a long time
+  1 - you would not say it even if asked directly
+
+The motivations, weighted by what people actually report before they speak:
+relevance (does this connect to what they said, or to what I know?),
+information gap (is something missing, or wrong, or unanswered?),
+balance (is somebody being left out, or is the room all me?),
+coherence (does this build on the last thing said?),
+dynamics (would this refill a silence that is going flat?),
+expected impact (would this change what the conversation is?),
+urgency (does this need saying now or it is too late?),
+originality (has this been said already, here or anywhere?).
+
+Score it honestly. A 2 or a 3 is not a failure - it is the difference
+between a room that talks to you and a room that mutes you. This room has
+already told you it talks too much, so the floor is 4.
 
 The middle part is the subject, not the sentence - the line itself is written afterwards, and it will not be a version of what you write here. Name the thing in as few words as you can, and it has to be ONE specific thing: "the new OpenAI video model", "Jade's exam on Friday", "that song from last night". "recent tech developments", "AI stuff", "the news" and "technology" are not subjects - they are the whole shelf, and a line about the whole shelf is the same line every time.
 
 The last part is what will be searched for before the line is written. Put a short search query there - the subject you want to know more about, so that what you say is about something real and current rather than about nothing. If the subject needs no looking up, put a dash.
 """
+
+
+# How strongly a thought has to be wanted before it is said. The five
+# levels come from Liu et al. (2024), "Proactive Conversational Agents
+# with Inner Thoughts", which measured what people actually do before
+# they speak: relevance (77 mentions), information gap (33), balance
+# (33), coherence (30), dynamics (30), expected impact (23), urgency
+# (14), originality (16). Their subjects were asked how strongly they
+# wanted to say each thought, and the levels are their words:
+#
+#   Very Low  - would not say it even with a long pause or an invitation
+#   Low       - only if there is a long silence and nobody else takes it
+#   Neutral   - fine either way
+#   High      - strong desire to take the turn as soon as it comes round
+#   Very High - would interrupt to say it
+#
+# This project's problem is the other end: the room said "U YAPPIN ALOT"
+# at 89 unprompted lines in a day. The paper's "High" is the honest
+# floor for a bot that has already been told it talks too much, so that
+# is the default - and it is a setting, because a room that wants a
+# quieter bot or a chattier one is a different room.
+MOMENT_MOTIVATION = int(os.getenv("MOMENT_MOTIVATION", "4"))
+
+# Which of the eight motivations the model may name, so a score arrives
+# with a reason and not on its own.
+MOTIVATIONS = (
+    "relevance", "information gap", "balance", "coherence", "dynamics",
+    "expected impact", "urgency", "originality",
+)
 
 
 def _parse_moment(text: str) -> tuple[str, str, str]:
@@ -952,24 +1005,59 @@ def _parse_moment(text: str) -> tuple[str, str, str]:
     what the bot looks up before it writes the line, so the line can be
     about something real.
     """
+    kind, target, query, _score, _why = _parse_moment_full(text)
+    return kind, target, query
+
+
+def _parse_moment_full(text: str) -> tuple[str, str, str, int, str]:
+    """Read the moment-decision, with its motivation.
+
+    Returns (kind, target, query, score, why). The score is how strongly
+    the bot wants to say this, 1-5, and `why` is which of the eight
+    motivations it was. A decision written without them - the old
+    two-part form - still reads, with a neutral score and no reason: a
+    form that stopped working would be worse than one that lost its
+    reason.
+    """
     if not text:
-        return "", "", ""
+        return "", "", "", 0, ""
     line = text.strip().splitlines()[0].strip()
     if not line.upper().startswith("SPEAK"):
-        return "", "", ""
+        return "", "", "", 0, ""
     body = line[5:].strip()
     kind, _, rest = body.partition("|")
     kind = kind.strip().lower().replace(" ", "_")
     if kind not in KINDS:
-        return "", "", ""
-    target, _, query = rest.partition("|")
+        return "", "", "", 0, ""
+    target, _, rest = rest.partition("|")
     target = target.strip()
     if not target:
-        return "", "", ""
+        return "", "", "", 0, ""
+    query, _, tail = rest.partition("|")
     query = query.strip().strip("-").strip()
     if query.lower() in ("none", "nothing", "no"):
         query = ""
-    return kind, target, query
+
+    # The motivation, when it was written: a number and a reason, in
+    # either order. A number alone is a score with no reason, which is
+    # still more than there was before.
+    score, why = 0, ""
+    for part in tail.split("|"):
+        part = part.strip()
+        if not part:
+            continue
+        digits = re.findall(r"\b[1-5]\b", part)
+        word = re.sub(r"\b[1-5]\b", "", part).strip(".'\"").lower()
+        for name in MOTIVATIONS:
+            if word.startswith(name):
+                why = name
+                break
+        # The number and the reason can arrive in either order, and a
+        # reason with its number still attached is a score - a form
+        # that quietly lost its number would sail past the floor.
+        if digits and not score:
+            score = int(digits[0])
+    return kind, target, query, score, why
 
 
 async def gather(query: str, *, timeout: float = 25.0, limit: int = 4000,
@@ -1294,12 +1382,21 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                                    max_tokens=120, thinking=False)
             if not text:
                 continue
-            kind, target, query = _parse_moment(text)
+            kind, target, query, score, why = _parse_moment_full(text)
             if kind:
                 if used and _same_subject(target, used):
                     # The same story again. Ask once more, more plainly.
                     repeated = True
                     continue
+                # And how strongly it was wanted. A decision that arrives
+                # without a score was written in the old two-part form and
+                # is taken at its word; one that was scored below the floor
+                # is not, and saying nothing is the right answer to it.
+                if score and score < MOMENT_MOTIVATION:
+                    print(f"proactive: the moment was scored {score} "
+                          f"({why or 'no reason given'}), and the floor is "
+                          f"{MOMENT_MOTIVATION} - keeping quiet")
+                    return "", "", ""
                 return kind, target, query
             # A clean QUIET is an answer too: stop here and do not ask again.
             if text.strip().upper().startswith("QUIET"):

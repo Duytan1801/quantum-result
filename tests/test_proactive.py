@@ -617,6 +617,7 @@ async def main():
     test_the_daughter_register_is_checked_not_asked_for()
     test_the_repeat_check_reads_the_whole_line()
     test_a_refused_line_means_say_something_else()
+    test_the_moment_decision_is_scored()
 
 
 
@@ -1052,6 +1053,64 @@ def test_a_refused_line_means_say_something_else():
                once.count("decide_moment(") >= 2)
     check_true("and the rewrite is checked again before it is said",
                once.count("_why_not(text)") >= 2)
+
+
+
+def test_the_moment_decision_is_scored():
+    print()
+    print("=" * 70)
+    print("THE MOMENT DECISION IS SCORED")
+    print("=" * 70)
+
+    # Liu et al. (2024), "Proactive Conversational Agents with Inner
+    # Thoughts": 95% of a room's messages are self-selection, and a model
+    # predicting the next speaker is at 12.1% there - against 69.7% on
+    # turn-allocation. So who-speaks-next is the wrong instrument for the
+    # unprompted line. What their subjects reported doing instead was
+    # scoring a candidate thought on eight motivations before saying it:
+    # relevance (77 mentions), information gap (33), balance (33),
+    # coherence (30), dynamics (30), expected impact (23), urgency (14),
+    # originality (16) - and the five levels are their words, from
+    # "would not say it even if asked" to "would interrupt to say it".
+    check("the floor is the paper's High",
+          proactive.MOMENT_MOTIVATION, 4)
+    check_true("the eight motivations are the eight they measured",
+               len(proactive.MOTIVATIONS) == 8)
+    check_true("relevance leads them", proactive.MOTIVATIONS[0] == "relevance")
+
+    # The old two-part form still reads, because a form that stopped
+    # working would be worse than one that lost its reason.
+    check("the old form still reads",
+          proactive._parse_moment_full("SPEAK join | a thought | -")[:3],
+          ("join", "a thought", ""))
+
+    # And the new one carries the score and the reason, in either order.
+    for text, want in (
+        ("SPEAK join | a thought | - | 5 | urgency", (5, "urgency")),
+        ("SPEAK join | a thought | - | urgency 5", (5, "urgency")),
+        ("SPEAK follow_up | the bank | - | relevance, 3", (3, "relevance")),
+        ("SPEAK join | a thought | - | 2", (2, "")),
+    ):
+        _, _, _, score, why = proactive._parse_moment_full(text)
+        check(f"{text[-24:]!r} reads its score and reason", (score, why), want)
+
+    # Which is what the room asked for. Jade's "U YAPPIN ALOT" is in the
+    # log next to 89 unprompted lines in a day, and the honest answer is a
+    # floor rather than a cap: the cap already exists and this is what sits
+    # under it.
+    quiet = proactive._parse_moment_full("SPEAK join | a thought | - | 2 | dynamics")
+    check_true("a 2 is below the floor", quiet[3] < proactive.MOMENT_MOTIVATION)
+    say = proactive._parse_moment_full("SPEAK join | a thought | - | 5 | urgency")
+    check_true("and a 5 is not", say[3] >= proactive.MOMENT_MOTIVATION)
+
+    # And the prompt asks for them, so the score arrives at all.
+    from proactive import MOMENT_PROMPT
+
+    src = MOMENT_PROMPT
+    check_true("the prompt asks for a score and a reason",
+               "<1-5> | <which motivation>" in src)
+    check_true("and it names the floor to the model",
+               "the floor is 4" in src)
 
 
 asyncio.run(main())

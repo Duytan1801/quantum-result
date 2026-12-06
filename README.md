@@ -469,6 +469,74 @@ The 49 it leaves alone are, reading them back, mostly right: `=))))???`,
 to read lol` are reactions and remarks to each other, not questions to the
 bot.
 
+### What the research says about when to speak, and what we changed
+
+Two literatures were read for this, and they converge on one diagnosis.
+
+**Turn-taking** — *Evaluating LLMs Abilities for Addressee, Turn-change, and
+Next Speaker Prediction in Meetings* (Fukuda et al., 2026, arXiv 2606.17542),
+AMI meetings, four speakers:
+
+| | addressee Acc | turn-change Acc | next-speaker F1 |
+|---|---|---|---|
+| human | 66.6 | 75.0 | 60.1 |
+| text LLM (Qwen3-14B) | 51.5 | 67.4 | **69.4** |
+| MM-LLM (Gemini 2.5 Pro) | 61.4 | 69.8 | 57.7 |
+
+The ablations are the part that matters here. **Removing conversational
+context** costs 23 points of addressee accuracy and **32 points of
+next-speaker F1** (57.7 → 25.7) — the single biggest lever in the paper, and
+the reason the whole-room read is not a nicety. **Turning reasoning off**
+costs 10 (57.7 → 48.1). Adding gaze/FOA gains 5, and audio-visual input does
+not beat text at all. Addressee annotation agreement between humans is
+α ≈ 0.45–0.56 — the task is *inherently ambiguous*, which is why part of our
+labelled error is irreducible rather than a bug.
+
+**Proactivity** — *Proactive Conversational Agents with Inner Thoughts* (Liu
+et al., 2024, arXiv 2501.00383). The number that reframes the whole problem:
+
+| GPT-4o next-speaker prediction | accuracy |
+|---|---|
+| overall | 43.5% |
+| **turn-allocation** (a cue: a name, a question, a reply) | **69.7%** |
+| **self-selection** (a bare remark in a busy room) | **12.1%** |
+
+And in the corpus they measured, **95% of utterances are self-selection.**
+So the model is nearly right on the 5% our deterministic paths handle (names,
+replies, the follow-up rule) and near chance on the 95% — which is exactly the
+shape of Jade's complaint: she had to call *lainnnn* to be answered. Their
+thesis is that next-speaker prediction is the wrong instrument for open turns,
+and their answer is **Inner Thoughts**: form candidate thoughts, score each on
+*intrinsic motivation*, and speak the highest one that clears a threshold.
+
+They measured the motivations by how often people reported them before
+speaking: **relevance (77), information gap (33), balance (33), coherence (30),
+dynamics (30), expected impact (23), urgency (14), originality (16)** — and the
+five levels of how strongly, from *"would not say it even if asked directly"*
+to *"would interrupt to say it"*.
+
+**What that changed.** The moment decision — whether to start something nobody
+asked for — was a single binary. It now carries a score and a reason, and the
+floor is the paper's *High* (4), because the reason this room needed a floor is
+in its own log: `U YAPPIN ALOT` next to 89 unprompted lines in a day. The
+answer form gained two parts:
+
+```
+SPEAK join | em's exam on Friday | - | 5 | urgency
+SPEAK follow_up | the bank | bank history | 4 | information gap
+SPEAK join | a thought | - | 2 | dynamics      -> QUIET, below the floor
+```
+
+The old two-part form still reads, with a neutral score — a form that stopped
+working would be worse than one that lost its reason. Every dropped line now
+names its score and its motivation, the same way a refused line names its
+violation, which is what made yesterday's silence debuggable in one paragraph.
+
+**What the research says we should *not* do:** voice chat is the blocked
+feature, and the turn-taking paper's own ablation is that audio-visual input
+does not beat text on any of the three tasks. If voice is wanted it is for the
+room, not for the decision.
+
 ### A test room used to write into a person
 
 Reading the live database with SQL, the `memories` table holds 164 rows and
