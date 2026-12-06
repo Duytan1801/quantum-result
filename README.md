@@ -469,6 +469,43 @@ The 49 it leaves alone are, reading them back, mostly right: `=))))???`,
 to read lol` are reactions and remarks to each other, not questions to the
 bot.
 
+### A test room used to write into a person
+
+Reading the live database with SQL, the `memories` table holds 164 rows and
+the same memory is stored up to **three times** — once for the person, once
+for the room, and once for a *test channel*. This one is in all three:
+
+```
+"jade_m8 feels very tired today and wants to take a break."
+   1499211380052721684, channel:1569657875368902666, channel:live-test
+```
+
+That last scope is a room the tests built. It was written like a real one,
+so a fact about Jade — learned while a test was running — landed in Jade's
+own scope, where every real room reads it. A test that writes a person is a
+test that cannot be re-run safely, and it contradicts the one rule this
+project has kept from the beginning: *tests never write the live database.*
+
+A scope whose name is not a Discord id is a test room, and the rule is now
+deterministic rather than configured:
+
+| | real room | a test room |
+|---|---|---|
+| reads | the person, the room | the whole picture |
+| writes | the person, the room | **itself, and nothing else** |
+
+The same rule is enforced one layer down in `memory.store_memories`, for
+callers that go straight there, which prints exactly that when it fires:
+
+```
+memory: not writing to the test room(s) ['channel:live-test']
+        - a test room contributes nothing to the picture
+```
+
+`conversation_history` (8,054 rows) also carries the test rooms' turns. Those
+are already quarantined on read by `scope_plan`, so they cost storage and
+nothing else; deleting them is a migration and needs write access.
+
 ### The bot went quiet for a day after being called "unemployed"
 
 The room came back on the 6th of December with a complaint: *"Má từ lúc e

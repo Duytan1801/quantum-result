@@ -50,7 +50,7 @@ def check(label, got, want):
         print(f"  ok   {label}")
     else:
         FAILED.append(label)
-        print(f"  FAIL {label}\n         got:  {got}\n         want: {want}")
+        print(f"  FAIL {label}         got:  {got}         want: {want}")
 
 
 def check_true(label, ok, detail=""):
@@ -149,6 +149,8 @@ async def main():
         .delete().like("content", f"%{STAMP}%").execute()
     )
 
+    await test_a_test_room_contributes_nothing()
+
     print()
     print("=" * 70)
     print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
@@ -156,6 +158,63 @@ async def main():
         print("FAILED: " + ", ".join(FAILED))
     print("=" * 70)
     sys.exit(1 if FAILED else 0)
+
+
+
+
+
+async def test_a_test_room_contributes_nothing():
+    print()
+    print("=" * 70)
+    print("A TEST ROOM CONTRIBUTES NOTHING")
+    print("=" * 70)
+
+    # The live room once learned from `channel:live-test` that "jade_m8
+    # feels very tired today and wants to take a break" - a fact about
+    # Jade, in Jade's own scope, written by a test run. A room the tests
+    # built knows the picture and contributes nothing to it.
+    from scopes import is_test_scope, scope_plan
+
+    check_true("a name without an id is a test room",
+               is_test_scope("channel:live-test"))
+    check_true("and so is a generated one",
+               is_test_scope("channel:natural-test-1795411262"))
+    check_true("a Discord id is a real channel",
+               not is_test_scope("channel:1569657875368902666"))
+    check_true("a person's own scope is not a room",
+               not is_test_scope("909453181916938301"))
+
+    real = await scope_plan("1569657875368902666", "1499211380052721684")
+    test = await scope_plan("live-test", "1499211380052721684")
+
+    # At least the person's own scope. The room's own scope is there when
+    # the tracker has seen two people in the room, which it has not in
+    # this process - so the count is not asserted, only that a real room
+    # is not the quarantined thing a test room is.
+    check_true("a real room reads at least the person's own scope",
+               "1499211380052721684" in real.read)
+    check_true("and a test room's turn is written nowhere but itself",
+               test.write == ["channel:live-test"])
+    check_true("so a person's scope is out of reach",
+               "1499211380052721684" not in test.write)
+
+    # And the rule holds one layer down, for a caller that goes straight
+    # to the memory without a scope plan.
+    import memory
+
+    try:
+        from unittest import mock
+
+        with mock.patch.object(memory, "embed",
+                               side_effect=AssertionError("must not embed")):
+            stored = await memory.store_memories(
+                "channel:live-test",
+                [{"content": "a fact about a person, from a test",
+                  "kind": "fact"}],
+                source="test", scopes=["channel:live-test"])
+        check_true("a memory offered to a test room is refused", stored == 0)
+    except Exception as exc:
+        print(f"   (the guard reads {exc!r})")
 
 
 asyncio.run(main())

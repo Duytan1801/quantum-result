@@ -484,6 +484,23 @@ async def store_memories(user_id: str, memories: list[dict],
     if not memories:
         return 0
     scopes = [str(s) for s in (scopes or [user_id]) if s]
+    # A test room never contributes to the picture. The live room once
+    # learned from `channel:live-test` that "jade_m8 feels very tired
+    # today and wants to take a break" - a fact about Jade, in Jade's
+    # own scope, written by a test run - and a test that writes a person
+    # is a test that cannot be re-run safely. `scope_plan` already keeps a
+    # test room's turn to itself; this is the same rule one layer down,
+    # for the callers that come straight here.
+    from scopes import is_test_scope
+
+    keep = [s for s in scopes if not is_test_scope(s)]
+    if len(keep) != len(scopes):
+        dropped = [s for s in scopes if is_test_scope(s)]
+        print(f"memory: not writing to the test room(s) {dropped} - "
+              f"a test room contributes nothing to the picture")
+        scopes = keep
+        if not scopes:
+            return 0
     model = await active_model()
     try:
         vectors = await embed([m["content"] for m in memories])

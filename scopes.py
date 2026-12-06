@@ -26,9 +26,34 @@ the slash commands and the background jobs all agree.
 """
 
 from dataclasses import dataclass, field
+import re
 
 from config import is_detached
 from presence import channel_scope
+
+# A Discord id is a number. Everything else is a name somebody gave a
+# scope - which in this project means a room the tests built.
+_ID = re.compile(r"^\d+$")
+
+
+def is_test_scope(scope) -> bool:
+    """Is this scope a test room rather than a real channel?
+
+    The tests write to `channel:live-test` and `channel:natural-test-...`,
+    and a Discord channel id is always a number. So the test is the name
+    itself, and no room has to be registered anywhere for it to hold.
+
+    It matters because a test room used to write like a real one. The
+    live room once learned from `channel:live-test` that "jade_m8 feels
+    very tired today and wants to take a break" - a fact about Jade, in
+    Jade's own scope, written by a test. A room with a name instead of
+    an id is not a channel anybody is in.
+    """
+    text = str(scope or "").strip()
+    if not text:
+        return False
+    _, _, name = text.partition(":")
+    return bool(name) and not _ID.match(name)
 
 
 @dataclass
@@ -73,7 +98,7 @@ async def scope_plan(channel_id, user_id, tracker=None, is_dm: bool = False) -> 
     person = str(user_id or "")
     own = channel_scope(channel_id) if channel_id else ""
 
-    if is_detached(channel_id):
+    if is_detached(channel_id) or is_test_scope(own):
         # Read the whole picture. The scopes are whatever the bot has
         # stored, plus this room and this person, so a room that has not
         # been written to yet still reads properly.
@@ -87,7 +112,11 @@ async def scope_plan(channel_id, user_id, tracker=None, is_dm: bool = False) -> 
         for scope in list(everything) + [own, person]:
             if scope and scope not in read:
                 read.append(scope)
-        # Write only here. Nothing learned in this room leaves it.
+        # Write only here. Nothing learned in this room leaves it - and
+        # for a test room that is the whole point: a room the tests built
+        # knows the picture and contributes nothing to it, so a fact
+        # about a person cannot be written into that person's scope by a
+        # test run.
         return ScopePlan(read=read, write=[own] if own else [],
                          primary=own or person, shared=True, detached=True)
 
