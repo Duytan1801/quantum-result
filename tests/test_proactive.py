@@ -616,6 +616,7 @@ async def main():
     await test_reads_and_silent_actions()
     test_the_daughter_register_is_checked_not_asked_for()
     test_the_repeat_check_reads_the_whole_line()
+    test_a_refused_line_means_say_something_else()
 
 
 
@@ -984,6 +985,73 @@ def test_the_repeat_check_reads_the_whole_line():
     check_true("and it is used by the check",
                "repeats(text, [(\"the bot\", s) for s in said_before])"
                in inspect.getsource(proactive.speak_once))
+
+
+
+def test_a_refused_line_means_say_something_else():
+    print()
+    print("=" * 70)
+    print("A REFUSED LINE MEANS SAY SOMETHING ELSE")
+    print("=" * 70)
+
+    # On the 5th of December the bot's own last decision in the room was
+    # `dropped - it calls jade_m8 by their handle - they are 'em'`, and
+    # after that it said nothing for the rest of the day. The handle
+    # check was right; what was missing was anything to do after it.
+    # Every subject the room had left was named after somebody's
+    # username, so every line it could write was refused, and a refusal
+    # meant silence.
+    roster = [{"id": "909453181916938301",
+               "name": "\U0001d6a3\U0001d629_\U0001d4be\U0001d4b8",
+               "plain": "jade_m8"}]
+
+    # The subjects the live database has, exactly as they were stored.
+    stored = {
+        "last_proactive": "1796462013",
+        "last_decision": "dropped - it calls jade_m8 by their handle - "
+                         "they are 'em'",
+        "subjects": "jade_m8's silence - about: actually ai bet brand jade "
+                    "jade_m8 silence thing whole@1796459928 | "
+                    "jade_m8's history channel idea - about: call channel "
+                    "history make need overthink text@1796462039",
+    }
+
+    # A subject is written the way the room writes the person.
+    people = proactive._roster_terms(roster)
+    clean = proactive.clean_subject("jade_m8's silence - about: jade_m8 "
+                                    "silence thing", people)
+    check_true("the subject is written with her term, not her handle",
+               "jade_m8" not in clean and "em" in clean)
+
+    # And the state carries its own people, so the repair works in a
+    # process that never read the room from Discord.
+    state = proactive.ChannelState()
+    proactive._apply_state(state, stored)
+    check("a state read with no people stored repairs nothing yet",
+          sum(1 for s in state.subjects if "jade_m8" in s), 2)
+    state.people = [f"{n}|{t}" for n, t in people]
+    proactive._changed(state, "people")
+    stored["people"] = proactive._state_fields(state)["people"]
+
+    again = proactive.ChannelState()
+    proactive._apply_state(again, stored)
+    check_true("and the same state read back a second time is clean",
+               not any("jade_m8" in s for s in again.subjects))
+    check_true("every one of them can be said", all(
+        proactive.check_line(s, roster)[0] for s in again.subjects))
+
+    # And the structural half: a refusal re-asks the decision instead of
+    # going quiet. The room's own behaviour is the proof - the rehearsal
+    # that seeds this exact state runs the real speak_once.
+    import inspect
+
+    once = inspect.getsource(proactive.speak_once)
+    check_true("a line is checked against every rule in one place",
+               "_why_not(text)" in once)
+    check_true("and a refusal asks the decision for something else",
+               once.count("decide_moment(") >= 2)
+    check_true("and the rewrite is checked again before it is said",
+               once.count("_why_not(text)") >= 2)
 
 
 asyncio.run(main())

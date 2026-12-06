@@ -195,9 +195,14 @@ class ChannelState:
                  "day", "today", "awaiting_reply", "ignored", "subjects",
                  "hour_stamps", "silenced_until", "language",
                  "language_until", "dirty", "loaded", "last_decision",
-                 "last_decision_at", "reads", "subject_stamps")
+                 "last_decision_at", "reads", "subject_stamps", "people")
 
     def __init__(self):
+        # The people in this room, as "name|term" pairs. The state knows
+        # its own room's people because a subject is written with them:
+        # Jade is "jade_m8" on Discord and "em" here, and a subject that
+        # carries the username is a subject every line about it fails.
+        self.people: list[str] = []
         self.last_human = 0.0
         self.last_bot = 0.0
         self.last_proactive = 0.0
@@ -284,6 +289,10 @@ def _state_fields(state: ChannelState) -> dict:
         "subjects": " | ".join(
             f"{s}@{t:.0f}" for s, t in
             zip(state.subjects, state.subject_stamps)),
+        # A semicolon between the pairs, because the pair itself is
+        # written with a bar in it - and a bar used twice would split a
+        # pair into two people the way it nearly did.
+        "people": ";".join(state.people),
         "hour_stamps": " ".join(str(int(t)) for t in state.hour_stamps),
         "silenced_until": str(state.silenced_until or 0.0),
         "language": state.language or "",
@@ -339,7 +348,15 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
                 pass
         subjects.append(entry)
         stamps.append(0.0)
-    state.subjects = subjects[-SUBJECT_MEMORY:]
+    # And the subjects are read back the way they should have been
+    # written. A subject stored before the room's people were known by
+    # their term rather than by their handle is repaired on the way in:
+    # the live room had two of them, they were the two it kept asking
+    # about, and every line it wrote about them was refused.
+    state.people = [p for p in (fields.get("people") or "").split(";")
+                    if p.strip()]
+    state.subjects = [clean_subject(s, _people_pairs(state)) or s
+                      for s in subjects][-SUBJECT_MEMORY:]
     state.subject_stamps = stamps[-SUBJECT_MEMORY:]
 
     stamps = []
@@ -434,7 +451,56 @@ def remember_read(channel_id: str, query: str) -> None:
     _changed(state, "reads")
 
 
-def note_subject(channel_id: str, subject: str) -> None:
+def _people_pairs(state) -> list:
+    """The people of this room, as (name, term) pairs.
+
+    The state carries them, so a subject read back from the database can
+    be repaired even in a process that has never seen the room - and the
+    repair used to depend on `people.SEEN`, which is only full after the
+    bot has read the room from Discord. A process that starts from the
+    database alone would have repaired nothing.
+    """
+    out = []
+    for pair in (getattr(state, "people", None) or []):
+        name, _, term = str(pair).partition("|")
+        if name and term:
+            out.append((name, term))
+    return out
+
+
+def clean_subject(subject: str, people) -> str:
+    """A subject with no handle in it.
+
+    The moment-decision names its subject from the room's roster, and
+    the roster is Discord: Jade is "jade_m8". Left alone, the subject
+    becomes "jade_m8's silence", the next decision is told to avoid a
+    list containing it, the model writes the line about "jade_m8", and
+    the register check refuses it - which is what the live room got on
+    the 5th of December: `dropped - it calls jade_m8 by their handle`
+    as its last decision, forever, because every subject it had left
+    was named after a person's username.
+
+    `people` is a list of (name, term) pairs - the room's people and the
+    term each of them goes by, the way `_roster_terms` gives them.
+
+    So the subject is written the way the room writes the person:
+    "jade_m8" becomes "em". Measured on the live record, that turns a
+    subject that can only be said wrong into one that can be said.
+    """
+    text = (subject or "").strip()
+    if not text:
+        return ""
+    for name, term in (people or []):
+        handle = str(name or "").lower()
+        if "_" not in handle and not any(ch.isdigit() for ch in handle):
+            continue
+        for written in (handle, handle.replace("_", " ")):
+            text = re.sub(rf"(?<![\w]){re.escape(written)}(?![\w])", term,
+                          text, flags=re.IGNORECASE)
+    return text.strip(" -")
+
+
+def note_subject(channel_id: str, subject: str, roster=None) -> None:
     """The subject she has just brought up in this room.
 
     The sentences change and the subject does not. A bot that brings up
@@ -443,7 +509,7 @@ def note_subject(channel_id: str, subject: str) -> None:
     remembered separately from the line, and the next decision is told
     to pick a different one.
     """
-    subject = (subject or "").strip()
+    subject = clean_subject(subject, _roster_terms(roster))
     if not subject:
         return
     state = state_for(channel_id)
@@ -1732,7 +1798,19 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     """
     now = now if now is not None else time.time()
 
-    state = state_for(channel_id)
+    state = await load_state(channel_id)
+    # This room's people are part of the state now. A subject is written
+    # with them - Jade is "jade_m8" on Discord and "em" here - and the
+    # line the model writes about a subject named after a username is
+    # refused by the register check, which is how the room got a bot that
+    # stopped talking. The roster is the only place the term is known,
+    # so it is carried into the state rather than left in a process that
+    # may not have read the room from Discord.
+    if roster:
+        pairs = _roster_terms(roster)
+        if pairs and list(state.people) != [f"{n}|{t}" for n, t in pairs]:
+            state.people = [f"{n}|{t}" for n, t in pairs]
+            _changed(state, "people")
     idle_minutes = ((now - state.last_human) / 60) if state.last_human else None
 
     kind, target, query = await decide_moment(
@@ -1743,7 +1821,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         now=now,
         news=news,
         idle_minutes=idle_minutes,
-        subjects=state.subjects,
+        subjects=[clean_subject(s, _roster_terms(roster))
+                      for s in state.subjects],
         stamps=state.subject_stamps,
     )
     if not kind:
@@ -1813,6 +1892,21 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
             model=model,
         )
 
+    async def _why_not(text: str) -> str:
+        """Why this line may not be said, or "" if it may.
+
+        Three things stand in the way, and they are checked in the order
+        of how cheap they are: the register and the shape, then the words
+        already said, then the model's own reading of the line against
+        the ones before it.
+        """
+        ok, why = check_line(text, roster)
+        if not ok:
+            return why
+        if repeats(text, [("the bot", s) for s in said_before]):
+            return "it repeats what was already said"
+        return ""
+
     text = await _write(target, found_text=found)
     if not text:
         print(f"proactive: no line came back in {channel_id}")
@@ -1821,42 +1915,27 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         await save_state(channel_id)
         return ""
 
-    ok, why = check_line(text, roster)
-    if not ok:
-        print(f"proactive: dropping the line in {channel_id} - {why}")
-        note_decision(channel_id, f"dropped - {why}", now)
-        await save_state(channel_id)
-        return ""
-
-    # The same remark twice is not a remark. If the model ignored the
-    # instruction to move on, the line is dropped rather than posted.
-    if repeats(text, [("the bot", s) for s in said_before]):
-        print(f"proactive: dropping the line in {channel_id} - it repeats "
-              f"what was already said")
-        note_decision(channel_id, "dropped - it repeats what was already said",
-                      now)
-        await save_state(channel_id)
-        return ""
+    refused = await _why_not(text)
 
     # And the self-check: the same point in other words, or in another
     # language, is the same remark. The word check cannot see that, so a
     # model reads the line and the lines before it.
-    #
-    # When it is the same remark, the line is not thrown away: it is
-    # written again, about something else. A filter that can only throw
-    # lines away makes the bot quiet; one that can change them makes it
-    # interesting.
+    if not refused:
+        refused = await _same_remark(text, said_before, bot_name=bot_name)
+
+    # A refused line is not thrown away: it is written again, about
+    # something else. A filter that can only throw lines away makes the
+    # bot quiet, and the room found that out the hard way - on the 5th of
+    # December the bot's own record of its last decision in the room was
+    # `dropped - it calls jade_m8 by their handle - they are 'em'`, and
+    # after that it said nothing for the rest of the day, because every
+    # subject it had left was named after somebody's username and every
+    # line it could write about them was refused. The refusal has to be
+    # a reason to look for something else, not a reason to stop.
     first_line = text
-    rewritten = False
-    again = await _same_remark(text, said_before, bot_name=bot_name)
-    if again:
-        print(f"proactive: the self-check says {first_line!r} is a remark "
-              f"the room has already heard - looking for something else")
-        # The subject is what the decision is for, so the decision is
-        # asked again - with the line in front of it, and with the
-        # subject she just used added to the ones she has already had.
-        # A second decision that lands on the same story is refused by
-        # the subject check, and she says nothing.
+    if refused:
+        print(f"proactive: the line {text!r} was refused ({refused}) - "
+              f"looking for something else in {channel_id}")
         kind2, target2, query2 = await decide_moment(
             bot_name=bot_name,
             people=people,
@@ -1865,51 +1944,45 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
             now=now,
             news=news,
             idle_minutes=idle_minutes,
-            subjects=list(state.subjects) + [target],
-            avoid=first_line,
-            stamps=list(state.subject_stamps)
-            + [time.time()],
+            subjects=[clean_subject(s, _roster_terms(roster))
+                      for s in list(state.subjects) + [target]],
+            avoid=text,
+            stamps=list(state.subject_stamps) + [time.time()],
         )
         if not kind2:
             print(f"proactive: nothing else worth saying in {channel_id} - "
                   f"staying quiet")
             note_decision(channel_id,
-                          f"dropped - {first_line!r} was a remark the room "
-                          f"had already heard, and there was nothing else",
+                          f"dropped - {text!r} was refused ({refused}), and "
+                          f"there was nothing else",
                           now)
             await save_state(channel_id)
             return ""
         found2 = await gather(query2) if query2 else ""
-        text = await _write(target2, avoid=first_line, found_text=found2)
+        target, found = target2, found2
+        text = await _write(target, avoid=text, found_text=found2)
         if not text:
-            print(f"proactive: no line came back in {channel_id}")
-            note_decision(channel_id, "dropped - no second line came back", now)
-            await save_state(channel_id)
-            return ""
-        ok, why = check_line(text, roster)
-        if not ok:
-            print(f"proactive: dropping the line in {channel_id} - {why}")
-            note_decision(channel_id, f"dropped - {why}", now)
-            await save_state(channel_id)
-            return ""
-        if repeats(text, [("the bot", s) for s in said_before]):
-            print(f"proactive: dropping the line in {channel_id} - it repeats "
-                  f"what was already said")
+            print(f"proactive: no second line came back in {channel_id}")
             note_decision(channel_id,
-                          "dropped - it repeats what was already said", now)
+                          "dropped - no second line came back after the first "
+                          "was refused", now)
             await save_state(channel_id)
             return ""
-        still = await _same_remark(text, list(said_before) + [first_line],
-                                   bot_name=bot_name)
-        if still:
-            print(f"proactive: dropping the line in {channel_id} - it is "
-                  f"still the same remark")
+        refused = await _why_not(text)
+        if not refused:
+            refused = await _same_remark(text,
+                                         list(said_before) + [first_line],
+                                         bot_name=bot_name)
+        if refused:
+            print(f"proactive: the second line was refused too ({refused})")
             note_decision(channel_id,
-                          "dropped - the second line was the same remark too",
+                          f"dropped - {text!r} was refused ({refused})",
                           now)
             await save_state(channel_id)
             return ""
         rewritten = True
+    else:
+        rewritten = False
 
     line = clean_line(text)
     if not line:
@@ -1938,7 +2011,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # developments" and the line was about AI music; the words of the
     # line are what the next decision has to avoid.
     note_subject(channel_id,
-                 f"{target} - about: {' '.join(sorted(topic_words(line)))}")
+                 f"{target} - about: {' '.join(sorted(topic_words(line)))}",
+                 roster)
     # And keep the whole state, so a deploy does not wipe the memory of
     # having spoken and start the flood over.
     #
@@ -1947,8 +2021,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # throwing it away, and that is worth being able to see.
     if rewritten:
         note_decision(channel_id,
-                      f"rewritten - {first_line!r} was a remark the room had "
-                      f"already heard, so she said something else: {line}",
+                      f"rewritten - {first_line!r} was refused, so she said "
+                      f"something else: {line}",
                       now)
     else:
         note_decision(channel_id, f"said - {line}", now)

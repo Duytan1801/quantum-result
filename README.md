@@ -469,6 +469,50 @@ The 49 it leaves alone are, reading them back, mostly right: `=))))???`,
 to read lol` are reactions and remarks to each other, not questions to the
 bot.
 
+### The bot went quiet for a day after being called "unemployed"
+
+The room came back on the 6th of December with a complaint: *"Má từ lúc e
+nói nó unemployed cái nó im từ đó h luôn"* — ever since I called it
+unemployed it has been silent the whole time. The bot's own record said
+why, in one line:
+
+```
+last_decision: "dropped - it calls jade_m8 by their handle - they are 'em'"
+```
+
+The register check was right and nothing else was. Every subject the room
+had left was **named after somebody's username** — `jade_m8's silence`,
+`jade_m8's history channel idea` — so the decision kept landing on them,
+the model wrote `jade_m8` into the line, the new check refused it, and a
+refusal meant silence. The daughter-register fix I shipped the day before
+had turned into a mute switch.
+
+So two things changed:
+
+**A refusal now looks for something else.** The three checks (register,
+repeat words, repeat self-check) were three separate dead ends; they are
+now one `_why_not()`, and any refusal re-asks the decision for a different
+subject and writes the line again. The room's own behaviour is the proof:
+seeded with the exact state above, `speak_once` wrote a line, was refused,
+and came back with `a text channel for history sounds like a good way to
+lose it all` — recorded as *rewritten*, not *dropped*.
+
+**A subject never carries a handle.** `clean_subject` writes Jade as `em`,
+the room carries its own people in its state so the repair works in a
+process that never read Discord, and a subject is repaired on the way in
+as well as on the way out — the two stale ones in the live database come
+back clean.
+
+| | before | now |
+|---|---|---|
+| the bot's last decision in the room | `dropped - ... their handle` | `said - ...` |
+| a subject with a handle in it | stored, and offered forever | never stored, repaired on load |
+| a refused line | silence | written again, about something else |
+
+The test environment also moved into the repository (`.venv/`), because it
+was living in `/tmp` and a reboot wiped it — a project whose tests cannot
+run after a restart is not a project.
+
 ### The repeat check was reading a quarter of each line
 
 The bot re-opened the rabies story on the 5th of December as if it had

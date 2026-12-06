@@ -9,3 +9,4 @@ render/node_modules/
 tests/answer.txt
 tests/probe/
 tests/*.log
+.venv/
