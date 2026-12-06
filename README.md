@@ -537,6 +537,33 @@ feature, and the turn-taking paper's own ablation is that audio-visual input
 does not beat text on any of the three tasks. If voice is wanted it is for the
 room, not for the decision.
 
+### And it was reading the same thing six times
+
+The motivation gate shipped, and the next SQL pull showed the room's own
+record carrying **six `proactive_read` rows one after another between 05:22
+and 05:32, every one of them the same subject.** `state.reads` held all six.
+No prompt ever saw the list.
+
+`remember_read`'s docstring promised *"so the moment decision can be told
+what she has already read today"* — and the list was written and never read.
+A silent read is not a line, so the repeat check had nothing to compare, and
+the subject rest did not cover a thing that was never said.
+
+Now the decision is told, on both the first look and the one after a refusal:
+
+```
+You have already read these up in this room, so you already know them:
+stepfun-ai/step3. Do not read any of them again. If the only thing left to
+read is something you have already read, say QUIET.
+```
+
+It is the third instance of the same shape this week, and the shape is worth
+naming rather than the three bugs: **a check that exists but is never handed
+its input.** The handle check existed and the subject carried the handle; the
+repeat check existed and the window was fed amputated lines; the reads list
+existed and nothing read it. The tests now assert the input reaches the check,
+not only that the check is correct.
+
 ### A test room used to write into a person
 
 Reading the live database with SQL, the `memories` table holds 164 rows and
