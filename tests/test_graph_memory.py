@@ -153,11 +153,39 @@ def test_the_announcement_is_honest_and_once():
                "mối quan hệ" in src)
 
 
+def test_the_reads_survive_a_restart():
+    print()
+    print("=" * 70)
+    print("WHAT SHE READ SURVIVES A RESTART")
+    print("=" * 70)
+
+    # The live room, on the seventh: five `proactive_read` rows of the same
+    # subject inside half an hour, one after another. `state.reads` held
+    # every one. It was marked dirty, it was never written, and it was never
+    # read back - so a deploy wiped it and the bot read the same story
+    # again. The list existed and the prompt asked for it; what was missing
+    # was anywhere for it to live.
+    import proactive
+
+    state = proactive.ChannelState()
+    state.reads = ["lob u meaning", "Self-locking nut M8"]
+    proactive._changed(state, "reads")
+    fields = proactive._state_fields(state)
+
+    check_true("the reads are a stored field", "reads" in fields)
+    back = proactive.ChannelState()
+    proactive._apply_state(back, {"reads": fields["reads"]})
+    check("and they come back as they went in", back.reads, state.reads)
+    check_true("a query with spaces in it stays one query",
+               "lob u meaning" in back.reads)
+
+
 async def main():
     test_the_switch()
     test_the_group_id()
     test_the_facts_are_written_like_the_room_writes()
     test_the_announcement_is_honest_and_once()
+    test_the_reads_survive_a_restart()
 
     print()
     print("=" * 70)

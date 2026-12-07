@@ -595,28 +595,34 @@ async def _announce_graph_once() -> None:
     rooms = []
     try:
         rooms = await db_list_chat_channels()
-    except Exception:
+    except Exception as exc:
+        print(f"graph announcement: no rooms to say it in ({exc})")
         return
     if not rooms:
+        print("graph announcement: no rooms to say it in")
         return
-    cid = rooms[0]
-
-    try:
-        from storage import db_get_fact, db_set_fact
-
-        if await db_get_fact(f"setting:graph:{cid}", "announced"):
-            return
-    except Exception:
-        pass
+    cid = str(rooms[0])
+    print(f"graph announcement: {cid} is the first room")
 
     channel = bot.get_channel(int(cid))
     if channel is None:
         try:
             channel = await bot.fetch_channel(int(cid))
-        except Exception:
+        except Exception as exc:
+            print(f"graph announcement: could not open {cid} ({exc})")
             return
     if channel is None:
+        print(f"graph announcement: {cid} did not resolve to a channel")
         return
+
+    try:
+        from storage import db_get_fact
+
+        if await db_get_fact(f"setting:graph:{cid}", "announced"):
+            print(f"graph announcement: already said in {cid}")
+            return
+    except Exception as exc:
+        print(f"graph announcement: could not read the flag ({exc})")
 
     line = (
         "cơ chế nhớ theo mối quan hệ đã lên rồi nha - từ giờ mình giữ cái "

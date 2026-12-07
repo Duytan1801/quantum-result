@@ -295,6 +295,12 @@ def _state_fields(state: ChannelState) -> dict:
         # pair into two people the way it nearly did.
         "people": ";".join(state.people),
         "hour_stamps": " ".join(str(int(t)) for t in state.hour_stamps),
+        # What she has read up in this room. It was kept in memory only, so
+        # a deploy wiped it and she read the same story again an hour later
+        # - six `proactive_read` rows of the same subject in the room's own
+        # record. The list existed and the prompt now asks for it; what was
+        # missing was anywhere for it to survive.
+        "reads": "\n".join(state.reads),
         "silenced_until": str(state.silenced_until or 0.0),
         "language": state.language or "",
         "language_until": str(state.language_until or 0.0),
@@ -367,6 +373,12 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
         except ValueError:
             continue
     state.hour_stamps = stamps[-20:]
+
+    # And the reads. They are stored newline-joined rather than
+    # space-joined, because a search query has spaces in it and a space
+    # would split one query into several words.
+    state.reads = [r.strip() for r in (fields.get("reads") or "").split("\n")
+                   if r.strip()][-READ_MEMORY:]
 
 
 async def load_state(channel_id: str, force: bool = False) -> ChannelState:

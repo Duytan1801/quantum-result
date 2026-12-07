@@ -593,6 +593,18 @@ says so in the room, in its own register, and once per deployment rather than
 once per restart. It only says it when the graph is genuinely up: a claim
 made in the room that is not true in the process is worse than no claim.
 
+**And the third instance of one bug shape.** The room's record on the
+seventh showed **five `proactive_read` rows of the same subject inside half
+an hour** — the reads list I shipped the day before, being read from memory
+only. It was marked dirty, `_changed(state, "reads")` was called, and
+`_state_fields` did not carry it: the list existed, the prompt asked for it,
+and there was nowhere for it to survive a deploy. Now it is a stored field,
+newline-joined because a search query has spaces in it:
+
+> the handle check existed and the subject carried the handle; the repeat
+> check existed and the window was fed amputated lines; the reads list
+> existed and nothing read it; the reads list existed and nothing stored it.
+
 **Honest about what is not measured yet.** Recall on the room's own
 messages is low - a stateful line ("em feeling way better now") often
 extracts nothing, while an action line ("wants to take a break") does - and
