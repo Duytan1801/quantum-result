@@ -577,6 +577,19 @@ async def _announce_graph_once() -> None:
     try:
         import graph_memory
 
+        # Rebuild the rooms' graphs from the record that survives a deploy.
+        # The embedded driver keeps the graph in a file on the platform's
+        # disk, which is wiped on every deploy - so the graph is a derived
+        # index over the room's own record rather than where the memory
+        # lives. A lost graph is a rebuild, not a hole.
+        try:
+            for _cid in await db_list_chat_channels():
+                if graph_memory.enabled(f"channel:{_cid}"):
+                    print(f"graph backfill: rebuilding {_cid}")
+                    await graph_memory.backfill(f"channel:{_cid}")
+        except Exception as exc:
+            print(f"could not rebuild the graphs: {exc}")
+
         # The switch, read the way the module reads it. A graph that is not
         # wanted is not announced as if it were.
         switch = os.getenv("GRAPH_MEMORY", "0").lower() not in ("0", "false", "no")

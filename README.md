@@ -605,7 +605,25 @@ newline-joined because a search query has spaces in it:
 > check existed and the window was fed amputated lines; the reads list
 > existed and nothing read it; the reads list existed and nothing stored it.
 
-**Honest about what is not measured yet.** Recall on the room's own
+**And the graph is a derived index, not a store.** The embedded driver
+keeps it in a file, and the live path is `/opt/render/project/src/.graph` —
+an ephemeral path wiped on every deploy. (The first version also committed
+the file into the repository, which is a data file being treated as source;
+it is now gitignored and removed.) So the episodes come from the room's own
+record in Supabase, which does survive, and `graph_memory.backfill()`
+rebuilds the graph from it at startup. A lost graph is a rebuild, not a hole.
+
+**Honest about what is not measured yet.** Ingesting one message costs
+several LLM calls, and measured on this room: **roughly one message every
+six minutes**, so it cannot run live in the hot path — which is another
+reason it is a derived index rather than a synchronous write. Extraction
+recall is low on stateful lines ("em feeling way better now" extracts
+nothing) while action lines ("wants to take a break") extract one edge.
+And `GRAPH_MEMORY=1` in `render.yaml` does not reach the service: the live
+status page reports `graph memory: {'on': False}`, because Render's
+dashboard environment overrides the blueprint on a code-only deploy. It
+needs one manual step — set `GRAPH_MEMORY=1` in Render's Environment tab,
+or trigger a blueprint sync. Recall on the room's own
 messages is low - a stateful line ("em feeling way better now") often
 extracts nothing, while an action line ("wants to take a break") does - and
 ingestion costs several LLM calls per message. It is a second layer behind
