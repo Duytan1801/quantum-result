@@ -83,6 +83,14 @@ services:
         value: "1"
       - key: MODEL_DECIDES
         value: "1"
+      # The relational memory layer: the room's messages are written into
+      # a temporal graph as well as into the flat record, so a fact can be
+      # asked "what is true now" instead of "what has ever been said".
+      # It is a second layer behind the first, not a replacement - see
+      # graph_memory.py - and it costs a few LLM calls per message, so it
+      # is the one switch here that adds latency to every turn.
+      - key: GRAPH_MEMORY
+        value: "1"
       # How much of a person's own scope is read alongside a room. A
       # person's scope is a different conversation - in Damian's case a
       # bigger one than the room - so it is read as a window.

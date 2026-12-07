@@ -1,0 +1,348 @@
+"""The room's memory as a graph, not a list.
+
+This is Graphiti (getzep/graphiti) wired to this project. A short account of
+what it buys us, because it is not obvious what a graph does that the flat
+`memories` table does not.
+
+**What the flat store cannot do.** The room's `memories` rows carry no
+relationships and no time. "jade_m8 feels very tired today" is a row; six
+weeks later it is the same row, asserted as confidently as on the day it was
+written, because nothing ever invalidated it. The tell is in the live
+database: the same fact stored up to three times, once per scope, because
+there is no relationship to hold it together - so each scope has its own copy
+to keep.
+
+Graphiti's context graph holds a fact as an edge with a **validity window**
+and an **episode** it came from. When what is true changes, the old edge is
+invalidated rather than deleted, so a query can ask what is true *now* and
+get a different answer from what was true in November. And every edge traces
+back to the message it came from, which is the provenance this project has
+wanted since the first time it could not explain why it believed something.
+
+**How it is wired, and why it is not the only memory.** This is a second
+layer behind a flag, not a replacement. Three reasons:
+
+1. It needs a graph database to be up. The embedded Relate driver keeps the
+   graph in a file on disk, so it is a dependency of the process rather than
+   a service - but a dependency is a dependency, and a bot that cannot answer
+   a question because its graph is broken is worse than a bot with the flat
+   memory it had yesterday.
+2. It needs an LLM that reliably emits structured output for extraction. The
+   graph is only as good as the triples pulled out of a message, and the
+   models this room actually uses are not the ones Graphiti is tuned against.
+3. It is on the read path of every reply. Until it has been measured against
+   the flat store on this room's own questions, it does not get to be the one
+   thing between a message and its answer.
+
+So: `GRAPH_MEMORY=1` turns it on, it ingests alongside the flat store, and it
+is asked alongside it. The flat store stays until the graph has been shown to
+be better on this room.
+
+**Scopes.** An episode's `group_id` is this project's scope - the room, or
+the person - so one room cannot read another room's facts, and the test-room
+rule from `scopes.is_test_scope` applies here too: a test room contributes
+nothing.
+"""
+
+import os
+import time
+
+from config import NVIDIA_API_URL, NVIDIA_API_KEY
+
+# Where the graph lives. A file, so a restart keeps what it learned; the
+# alternative is a Neo4j or FalkorDB server, which this deployment does not
+# have and should not need for a memory layer.
+GRAPH_PATH = os.getenv("GRAPH_MEMORY_PATH",
+                       os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    ".graph"))
+
+# Ingest an episode without blocking the reply. Graphiti's extraction makes
+# a handful of LLM calls per message; the room should not wait for them.
+GRAPH_ASYNC = os.getenv("GRAPH_MEMORY_ASYNC", "1").lower() not in ("0", "false")
+
+SEMAPHORE = int(os.getenv("GRAPH_SEMAPHORE_LIMIT", "4"))
+
+_state = {
+    "graph": None,          # the Graphiti instance, once built
+    "failed_at": 0.0,       # when it last refused, so it is not retried hot
+    "ingested": 0,
+    "queries": 0,
+}
+RETRY_AFTER = 300.0
+
+
+def _group(scope: str) -> str:
+    """A scope this project uses, as a `group_id` Graphiti will accept.
+
+    This project's scopes are `channel:<id>`, a bare id, or a
+    `setting:...` key. Graphiti's `group_id` allows only alphanumerics,
+    dashes and underscores, and a colon is not one of them - so the first
+    attempt at ingest failed on every single message with `group_id
+    "channel:1569..." must contain only alphanumeric characters`.
+
+    The mapping has to be reversible, so the graph's group can be turned
+    back into the scope it came from and the answer can be attributed.
+    """
+    text = str(scope or "")
+    if not text:
+        return ""
+    # A channel is `channel:<id>` and a person is a bare id, so the two
+    # cannot collide: after the swap a group is either `channel_<digits>`
+    # or `<digits>`, and only one of them can have started with the colon.
+    return text.replace(":", "_")
+
+
+def _scope(group: str) -> str:
+    """The scope a Graphiti `group_id` came from, if it was one of ours."""
+    text = str(group or "")
+    if text.startswith("channel_"):
+        return "channel:" + text[len("channel_"):]
+    return text
+
+
+def _clients():
+    """The LLM and the embedder, pointed at this project's own endpoints.
+
+    Graphiti defaults to OpenAI. This project has NVIDIA keys and no OpenAI
+    one, and a second LLM account for one subsystem is a second thing to keep
+    working - so both are pointed at the URL the rest of the bot already
+    uses.
+
+    The embedder is not Graphiti's. Its OpenAI-compatible client sends a
+    plain `input`/`model` body, and this account answers that with HTTP 410 -
+    it wants `input_type` and `truncate`, which is what `memory.embed` already
+    sends and has been sending for weeks. So the embedder is this project's
+    own, wrapped in the interface Graphiti expects: one embed call per query,
+    the same model the flat store ranks with, so both layers agree on which
+    words are near each other.
+    """
+    import memory as flat_memory
+    from graphiti_core.embedder.openai import (
+        OpenAIEmbedder,
+        OpenAIEmbedderConfig,
+    )
+    from graphiti_core.llm_client.config import LLMConfig
+    from graphiti_core.llm_client.openai_generic_client import (
+        OpenAIGenericClient,
+    )
+
+    class NvidiaEmbedder(OpenAIEmbedder):
+        """Graphiti's embedder interface, this project's embed call.
+
+        One method is different: `create`. Graphiti's posts a plain
+        input/model body to the configured URL; this project's account
+        answers that with HTTP 410 because it wants `input_type` and
+        `truncate`. So `create` defers to `memory.embed`, which sends
+        them, retries, and returns nothing on failure.
+        """
+
+        async def create(self, input_data):
+            """One vector for one query - the shape Graphiti searches with.
+
+            `input_type="query"` is this account's, not OpenAI's: the model
+            has an asymmetric query/passage mode, and the flat store asks for
+            "query" when it searches and "passage" when it stores. Using the
+            same split here means the graph's search query and the flat
+            store's are the same shape.
+            """
+            texts = [input_data] if isinstance(input_data, str) else list(input_data)
+            vectors = await flat_memory.embed(texts, input_type="query")
+            if len(vectors) != len(texts):
+                raise RuntimeError(
+                    f"the embedder came back with {len(vectors)} of {len(texts)}")
+            return vectors[0][: self.config.embedding_dim]
+
+        async def create_batch(self, input_data_list):
+            """One vector per text, embedded as passages.
+
+            `memory.embed` shortcuts the "query" case to the first text only,
+            because the flat store only ever embeds one query at a time - so
+            a batch must not ask for "query". It is a set of passages being
+            stored or looked up by content, which is the other mode.
+            """
+            texts = [str(t) for t in (input_data_list or []) if str(t).strip()]
+            if not texts:
+                return []
+            vectors = await flat_memory.embed(texts, input_type="passage")
+            if len(vectors) != len(texts):
+                raise RuntimeError(
+                    f"the embedder came back with {len(vectors)} of {len(texts)}")
+            return [v[: self.config.embedding_dim] for v in vectors]
+
+    # Graphiti's OpenAI-compatible clients read the key from the environment
+    # as well as their config, and the embedder insists on it. This project
+    # keeps one key - so it is put where this library looks, for the life of
+    # the process, rather than a second account being opened.
+    os.environ.setdefault("OPENAI_API_KEY", NVIDIA_API_KEY or "none")
+
+    llm = OpenAIGenericClient(config=LLMConfig(
+        api_key=NVIDIA_API_KEY or "none",
+        model=os.getenv("GRAPH_LLM_MODEL", "stepfun-ai/step-5-preview"),
+        small_model=os.getenv("GRAPH_SMALL_MODEL", "stepfun-ai/step-5-preview"),
+        base_url=NVIDIA_API_URL,
+    ))
+    embedder = NvidiaEmbedder(config=OpenAIEmbedderConfig(
+        api_key=NVIDIA_API_KEY or "none",
+        embedding_model=os.getenv("GRAPH_EMBED_MODEL",
+                                  "nvidia/nv-embedqa-e5-v5"),
+        embedding_dim=int(os.getenv("GRAPH_EMBED_DIM", "1024")),
+    ))
+    return llm, embedder
+
+
+async def graph():
+    """The graph, built once, or None when it cannot be.
+
+    A failure is remembered for five minutes rather than retried on every
+    turn: a bot that rebuilds its memory layer on every message is slower
+    than one that has none.
+    """
+    if _state["graph"] is not None:
+        return _state["graph"]
+    if time.time() - _state["failed_at"] < RETRY_AFTER:
+        return None
+    try:
+        from graphiti_core import Graphiti
+        from graphiti_core.driver.relate_driver import RelateDriver
+
+        llm, embedder = _clients()
+        driver = RelateDriver(GRAPH_PATH)
+        built = Graphiti(graph_driver=driver, llm_client=llm,
+                         embedder=embedder)
+        await built.build_indices_and_constraints()
+        _state["graph"] = built
+        return built
+    except Exception as exc:
+        print(f"graph memory is not available ({str(exc)[:120]})")
+        _state["failed_at"] = time.time()
+        return None
+
+
+def is_available() -> bool:
+    """Is the graph memory switched on and built?
+
+    The switch is the honest answer to "is this running": a module that has
+    been installed is not a module that is working.
+    """
+    return _state["graph"] is not None
+
+
+def enabled(scope: str) -> bool:
+    """Should this scope be ingested and read from?
+
+    A test room contributes nothing, exactly as in `scopes.scope_plan` - a
+    graph built from a test's messages is a graph that remembers a test.
+    """
+    switch = os.getenv("GRAPH_MEMORY", "0").strip().lower()
+    if not switch or switch in ("0", "false", "no"):
+        return False
+    from scopes import is_test_scope
+
+    return not is_test_scope(scope)
+
+
+async def ingest(scope: str, who: str, text: str, when=None) -> bool:
+    """Write one turn into the graph as an episode.
+
+    `scope` is the group the fact belongs to - the room, or the person - so
+    the graph's isolation is this project's isolation. `who` is carried in
+    the episode body, because a fact about Jade learned from Damian is not
+    the same fact about Jade learned from Jade, and the graph should be able
+    to tell them apart.
+
+    Returns whether it was written. An empty message is not an episode.
+    """
+    if not enabled(scope):
+        return False
+    body = (text or "").strip()
+    if not body:
+        return False
+
+    async def _go():
+        built = await graph()
+        if built is None:
+            return False
+        from datetime import datetime, timezone
+
+        try:
+            await built.add_episode(
+                name=f"{who} in {scope}",
+                episode_body=f"{who}: {body}",
+                source_description=str(scope),
+                reference_time=datetime.fromtimestamp(
+                    when if when else time.time(), tz=timezone.utc),
+                group_id=_group(scope),
+            )
+        except Exception as exc:
+            print(f"graph ingest failed for {scope}: {str(exc)[:120]}")
+            _state["failed_at"] = time.time()
+            return False
+        _state["ingested"] += 1
+        return True
+
+    if GRAPH_ASYNC:
+        try:
+            import asyncio
+
+            asyncio.create_task(_go())
+            return True
+        except RuntimeError:
+            return await _go()
+    return await _go()
+
+
+async def recall(scope: str, query: str, limit: int = 6) -> list[str]:
+    """What the graph knows about this room that bears on the query.
+
+    A list of one-line facts, newest sense first - the shape the flat store
+    already returns, so the two can be read the same way by the caller.
+
+    The point of asking a graph rather than a vector store is the question
+    "what is true *now*": an edge that was invalidated because something
+    later contradicted it is not returned, and the fact that replaced it is.
+    """
+    if not enabled(scope):
+        return []
+    built = await graph()
+    if built is None:
+        return []
+
+    try:
+        edges = await built.search(query, group_ids=[_group(scope)],
+                                   num_results=limit)
+    except Exception as exc:
+        print(f"graph recall failed for {scope}: {str(exc)[:120]}")
+        _state["failed_at"] = time.time()
+        return []
+
+    _state["queries"] += 1
+    out = []
+    for edge in edges or []:
+        fact = getattr(edge, "fact", None) or ""
+        if not fact:
+            continue
+        # An edge that has been invalidated is not something to tell the
+        # model is true now. It is kept in the graph - that is the whole
+        # point of a validity window - it is just not current.
+        if getattr(edge, "invalid_at", None) is not None:
+            continue
+        # And it is written the way the room writes people. The extraction
+        # pulls names out of the message, so a message about Jade by her
+        # Discord handle produces a fact saying `jade_m8` - which would be
+        # handed straight to the prompt and reintroduce the exact defect
+        # `handle_problem` refuses. Same repair, same reason.
+        from proactive import clean_subject, _known_people
+        out.append(clean_subject(str(fact).strip(), _known_people()))
+    return [f for f in out if f][:limit]
+
+
+def status() -> dict:
+    """What the graph has been doing, for the status page."""
+    return {
+        "on": bool(os.getenv("GRAPH_MEMORY", "0").lower()
+                   not in ("0", "false", "no")),
+        "built": is_available(),
+        "path": GRAPH_PATH,
+        "ingested": _state["ingested"],
+        "queries": _state["queries"],
+    }

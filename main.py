@@ -541,10 +541,99 @@ async def _store_room_message(message, channel_id: str) -> None:
         print(f"could not store the message in {channel_id}: {exc}")
         return
 
+    # And the same message into the graph, as an episode. The flat record
+    # keeps the words; the graph keeps what the words made true, and which
+    # of it is still true. It is a second store, not the only one - see
+    # graph_memory.py - and it is switched off by default until it has been
+    # measured against the flat one on this room.
+    try:
+        import graph_memory
+
+        if graph_memory.enabled(scope):
+            await graph_memory.ingest(scope, speaker or "someone", content)
+    except Exception as exc:
+        print(f"could not store the message in the graph in {channel_id}: {exc}")
+
     STORED_MESSAGES[message_id] = time.time()
     while len(STORED_MESSAGES) > STORED_MESSAGES_MAX:
         oldest = next(iter(STORED_MESSAGES))
         STORED_MESSAGES.pop(oldest, None)
+
+
+async def _announce_graph_once() -> None:
+    """Say once, in the room, that the bot remembers things as a graph now.
+
+    A change to how the bot remembers is a change to what it can tell the
+    room it knows, and the room is entitled to be told rather than left to
+    infer it from the answers getting better. So the first time this comes
+    online with a graph, it says so - once, and never again, because a
+    changelog told every time the bot restarts is the same noise as an
+    `U YAPPING ALOT`.
+
+    The announcement is only made if the graph is actually up. A claim made
+    in the room that is not true in the process is worse than no claim,
+    which is the whole reason this checks rather than asserts.
+    """
+    try:
+        import graph_memory
+
+        # The switch, read the way the module reads it. A graph that is not
+        # wanted is not announced as if it were.
+        switch = os.getenv("GRAPH_MEMORY", "0").lower() not in ("0", "false", "no")
+        if not switch:
+            return
+        built = await graph_memory.graph()
+        if built is None:
+            print("graph memory is off or would not start - no announcement")
+            return
+    except Exception as exc:
+        print(f"could not check the graph for the announcement: {exc}")
+        return
+
+    # Once per deployment of the feature, not once per restart. The flag is
+    # a stored setting, so a redeploy does not make the bot say it again.
+    rooms = []
+    try:
+        rooms = await db_list_chat_channels()
+    except Exception:
+        return
+    if not rooms:
+        return
+    cid = rooms[0]
+
+    try:
+        from storage import db_get_fact, db_set_fact
+
+        if await db_get_fact(f"setting:graph:{cid}", "announced"):
+            return
+    except Exception:
+        pass
+
+    channel = bot.get_channel(int(cid))
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(int(cid))
+        except Exception:
+            return
+    if channel is None:
+        return
+
+    line = (
+        "cơ chế nhớ theo mối quan hệ đã lên rồi nha - từ giờ mình giữ cái "
+        "gì đang đúng và cái gì đã hết đúng, chứ không phải một danh sách "
+        "phẳng nữa. hỏi mình cái gì cũng được :>"
+    )
+    try:
+        await channel.send(line)
+        print(f"announced the graph in {cid}")
+        try:
+            from storage import db_set_fact
+
+            await db_set_fact(f"setting:graph:{cid}", "announced", "1")
+        except Exception:
+            pass
+    except Exception as exc:
+        print(f"could not announce the graph in {cid}: {exc}")
 
 
 async def _remember_bot_message(scope: str, content: str) -> None:
@@ -2117,6 +2206,17 @@ async def on_ready():
     except Exception as exc:
         READY["error"] = f"the tick did not start: {exc}"
         traceback.print_exc()
+
+    # Once, the first time the bot comes online with a graph: say so in the
+    # room. It is a change to how the bot remembers things, and the room is
+    # entitled to be told it happened rather than left to infer it from the
+    # answers getting better. It says nothing at all when the switch is off
+    # or the graph would not start - a claim made in the room that is not
+    # true in the process is worse than no claim.
+    try:
+        await _announce_graph_once()
+    except Exception as exc:
+        print(f"could not announce the graph: {exc}")
 
     # Fill in the holes in the rooms' records.
     #

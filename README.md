@@ -537,6 +537,69 @@ feature, and the turn-taking paper's own ablation is that audio-visual input
 does not beat text on any of the three tasks. If voice is wanted it is for the
 room, not for the decision.
 
+### The room's memory is a graph now, not a list
+
+Graphiti (getzep/graphiti) is wired in, behind a switch that is on in
+production and off in tests. The short account of what it buys us, because
+it is not obvious from the outside.
+
+**What the flat store could not do.** `memories` rows carry no relationships
+and no time. "jade feels very tired today" is a row, and six weeks later it
+is the same row asserting itself, because nothing ever invalidated it. The
+tell was in the live database: the same fact stored up to three times, once
+per scope, because there was no relationship to hold it together - so each
+scope kept its own copy.
+
+Graphiti holds a fact as an edge with a **validity window** and an
+**episode** it came from. When what is true changes, the old edge is
+invalidated rather than deleted, so a query can ask what is true *now* and
+get a different answer from what was true in November - and every edge
+traces back to the message it came from.
+
+**How it is wired.**
+
+| | |
+|---|---|
+| driver | embedded Relate, a file on disk - no graph server to run |
+| LLM | `stepfun-ai/step-5-preview`, this project's NVIDIA endpoint |
+| embedder | this project's own `memory.embed`, not Graphiti's |
+| switch | `GRAPH_MEMORY`, on in production, off in tests |
+| scope | `group_id`, mapped reversibly because ours have colons |
+
+Three integration bugs were found and fixed by running it, not by reading it:
+
+1. **`group_id` rejected every message.** Ours is `channel:1569...` with a
+   colon; Graphiti allows only alphanumerics, dashes and underscores. The
+   mapping is reversible, so a fact found in the graph can still be
+   attributed to its scope.
+2. **The embedder answered HTTP 410.** Graphiti's OpenAI-compatible client
+   posts a plain `input`/`model` body; this account wants `input_type` and
+   `truncate`. So the embedder is this project's own `memory.embed` wrapped
+   in the interface Graphiti expects - the same model the flat store ranks
+   with, so both layers agree on which words are near each other.
+3. **`create_batch` silently returned one vector for N.** `memory.embed`
+   shortcuts the query case to the first text, because the flat store only
+   ever embeds one query at a time - so a batch must ask for `passage`.
+
+**And two rules carried over from the rest of the project.** A test room
+contributes nothing (`scopes.is_test_scope`), and a fact is written the way
+the room writes people: the extraction pulls names out of the message, so a
+message about Jade by her Discord handle would otherwise put `jade_m8`
+straight into the prompt — the exact defect `handle_problem` refuses. It is
+repaired on the way out with the same `clean_subject` the proactive path uses.
+
+**The announcement.** The first time this comes online with a graph, the bot
+says so in the room, in its own register, and once per deployment rather than
+once per restart. It only says it when the graph is genuinely up: a claim
+made in the room that is not true in the process is worse than no claim.
+
+**Honest about what is not measured yet.** Recall on the room's own
+messages is low - a stateful line ("em feeling way better now") often
+extracts nothing, while an action line ("wants to take a break") does - and
+ingestion costs several LLM calls per message. It is a second layer behind
+the first, not a replacement, until it has been shown to answer this room's
+questions better than the flat store does.
+
 ### The prompt was 23,076 characters of laundry list, and a shout went unanswered
 
 Two fixes, both from holding the work against a yardstick rather than
