@@ -225,13 +225,14 @@ def test_the_voice_does_not_have_tics():
         bot_name="Lain", bot_aliases=("lain2",))
 
     check_true("the prompt says one emoji repeated is a tic",
-               "One emoji repeated is a tic" in prompt)
+               "emoji repeated until it is a tic" in prompt)
     check_true("and to drop it rather than sign every line with it",
-               "drop it" in prompt)
+               "rather than a mood" in prompt)
     check_true("the prompt says never to write somebody's handle",
-               "Never write somebody's Discord handle" in prompt)
+               "nobody's Discord handle" in prompt)
     check_true("and that the room's word is what to use instead",
-               "em sao thế" in prompt)
+               "People go "
+               "by the word the room uses for them, or by their name" in prompt)
 
     # And the older rule it sits beside is still there - the new ones
     # are additions to a voice that already said most of this, not a
@@ -239,8 +240,7 @@ def test_the_voice_does_not_have_tics():
     check_true("the older no-emoji-spam rule is still there",
                "no emoji spam" in prompt)
     check_true("and the rule about not using their name every reply",
-               "Calling somebody by name each time you speak to them is "
-               "a tic" in prompt)
+               "not with their name" in prompt)
 
 
 
@@ -424,4 +424,55 @@ async def run_tests():
         sys.exit(1)
 
 
+
+def test_the_prompt_has_a_ceiling():
+    print()
+    print("=" * 70)
+    print("THE PROMPT HAS A CEILING")
+    print("=" * 70)
+
+    # Anthropic, "Effective context engineering for AI agents": context is
+    # a finite resource with diminishing marginal returns, and the system
+    # prompt should be "the smallest possible set of high-signal tokens".
+    # This project's prompt was 23,076 characters with 71 prohibitions and
+    # 101 bullet points on EVERY turn - the "laundry list of edge cases"
+    # the article warns against, and most of those rules were already
+    # enforced in code.
+    roster = [{"id": "909453181916938301", "name": "𝐣𝐚𝐝𝐞_𝐦𝟖",
+               "plain": "jade_m8"},
+              {"id": "1499211380052721684", "name": "Lain", "plain": "Lain"}]
+    from prompts import build_system_prompt
+
+    prompt = build_system_prompt({}, "a hint", shared=True, speaker=roster[1],
+                                 roster=roster, bot_name="Lain",
+                                 bot_aliases=("lain2",))
+
+    check_true(f"the prompt is under the ceiling ({len(prompt)} chars)",
+               len(prompt) <= 19000)
+    check_true(f"and its word count is down ({len(prompt.split())} words)",
+               len(prompt.split()) <= 3300)
+
+    # It is tagged into sections, which is the article's recommendation
+    # for making a long prompt navigable.
+    import re
+
+    opened = set(re.findall(r"<([a-z_]+)>", prompt))
+    closed = set(re.findall(r"</([a-z_]+)>", prompt))
+    check_true("its sections are tagged", opened == closed and len(opened) >= 4)
+    check_true("and they are the ones the article recommends",
+               {"identity", "voice", "tools"} <= opened)
+
+    # And the register note is not the whole prompt any more. It used to
+    # be 8,152 of 23,076 characters - a third of every turn spent on rules
+    # the guard now enforces.
+    from prompts import _register_note
+
+    register = _register_note()
+    share = len(register) / len(prompt)
+    check_true(f"the register note is a fifth or less of the prompt "
+               f"({share:.0%})", share <= 0.20)
+
+
 asyncio.run(run_tests())
+test_the_prompt_has_a_ceiling()
+

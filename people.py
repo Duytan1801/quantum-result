@@ -241,16 +241,24 @@ def names_in(text: str, names) -> tuple[str, ...]:
 
     "lain" and "lain2" are two spellings of the same name, so a message
     that uses both is one mention, not two.
+
+    A shout counts. The room writes "laiinn" and "laiiiin" - the vowel
+    held down rather than the tail - and the exact match used to read them
+    as not naming the bot at all, so `addresses_bot` said yes and this
+    said no about the same message. Collapsing each word's repeated
+    letters makes the two agree without opening the gate wider: a name
+    that merely starts the same way ("lainfield") still is not a mention.
     """
     if not text:
         return ()
-    low = text.lower()
+    words = _collapse(text.lower()).split()
     found = []
     for name in names or ():
-        needle = name.lower()
+        needle = _collapse(str(name).lower())
         if not needle:
             continue
-        if re.search(rf"(?<![a-z]){re.escape(needle)}(?![a-z])", low):
+        if any(word == needle or word.rstrip("0123456789") == needle
+               for word in words):
             found.append(name)
     return tuple(found)
 
@@ -295,14 +303,37 @@ def name_collisions(bot_names, roster) -> dict[str, str]:
 def _is_shout(front: str, needle: str) -> bool:
     """Is this name drawn out - "LAINNNNNNNNNN" rather than "Lain"?
 
-    A shout holds the last letter down. That is the whole difference
-    between somebody calling across the room and somebody saying their
-    own name, and it is worth telling apart, because a bare name that
-    belongs to two people in the room is otherwise left to the model.
+    A shout holds a letter down. That is the whole difference between
+    somebody calling across the room and somebody saying their own name,
+    and it is worth telling apart, because a bare name that belongs to
+    two people in the room is otherwise left to the model.
+
+    It is not only the last letter, which is what this used to look for.
+    The room's own log has "laiinn" and "laiiiin" - the vowel drawn out,
+    not the tail - and they were read as not naming the bot at all, so a
+    message calling it by name got no answer. Collapsing each run of a
+    repeated letter to one tells them apart from the name in every
+    position: "laiinn" and "lainnnnnnnnnn" both collapse to "lain", and a
+    name that merely starts the same way ("lainfield") does not.
     """
-    stretched = (rf"(?<![a-z]){re.escape(needle)}"
-                 rf"{re.escape(needle[-1])}+(?![a-z])")
-    return bool(re.search(stretched, front.lower()))
+    drawn = _collapse(front.lower())
+    plain = _collapse(str(needle).lower())
+    # And it has to be drawn OUT. Collapsing "Lain" gives "lain" and
+    # collapsing "lain" gives "lain", and a plain name is not a shout -
+    # a bare name that belongs to two people in the room is the model's
+    # to judge. The difference is that something was held down, so the
+    # word is longer than the name before it collapses.
+    return drawn == plain and len(front.split()[-1]) > len(str(needle).split()[-1]) if front.split() else False
+
+
+def _collapse(word: str) -> str:
+    """A word with every run of a repeated letter held once.
+
+    "laiinn" -> "lain", "lainnnnnnnnnn" -> "lain", "lainfield" ->
+    "lainfield". This is what a shout is: a name with a letter held
+    down, and the held-down letter is not always the last one.
+    """
+    return re.sub(r"(.)\1+", r"\1", str(word or "").lower())
 
 
 def addresses_bot(text: str, names, exclude=()) -> bool:
@@ -365,13 +396,19 @@ def addresses_bot(text: str, names, exclude=()) -> bool:
         # not naming it, and the gate that sits behind this check
         # dropped it.
         #
-        # So the name may be followed by a run of its own last letter -
-        # `lainn*` matches lain, lainn and lainnnnnnnnnnn; `lain2` may
-        # be followed by `2`s. A name that merely starts the same way
-        # (lainfield) still does not match.
-        stretched = rf"(?<![a-z]){re.escape(needle)}{re.escape(needle[-1])}*(?![a-z])"
-        if re.search(stretched, front):
-            return True
+        # So the name may be drawn out - `lainn*` matches lain, lainn and
+        # lainnnnnnnnnnn, and so does `laiiinn`, which is the same shout
+        # with the vowel held down instead of the tail. `lain2` may be
+        # followed by `2`s. A name that merely starts the same way
+        # (lainfield) still does not match. Every word at the front is
+        # collapsed and compared, because a shout is one word.
+        front_words = front.split()
+        for word in front_words:
+            if _collapse(word) == _collapse(needle):
+                return True
+            # A name with a digit in it ("lain2") keeps its digit.
+            if _collapse(word).rstrip("0123456789") == _collapse(needle):
+                return True
     return False
 
 

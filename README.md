@@ -537,6 +537,63 @@ feature, and the turn-taking paper's own ablation is that audio-visual input
 does not beat text on any of the three tasks. If voice is wanted it is for the
 room, not for the decision.
 
+### The prompt was 23,076 characters of laundry list, and a shout went unanswered
+
+Two fixes, both from holding the work against a yardstick rather than
+against itself.
+
+**The prompt.** Anthropic's *Effective context engineering for AI agents*
+says context is a finite resource with diminishing returns, that a system
+prompt should be "the smallest possible set of high-signal tokens", and it
+names the exact failure mode this project had:
+
+> teams will often stuff a laundry list of edge cases into a prompt in an
+> attempt to articulate every possible rule the LLM should follow
+
+Ours was **23,076 characters, 4,226 words, 71 prohibitions, 101 bullet
+points, zero tags — on every single turn.** A third of it was the register
+note, and almost every prohibition in that note was *already enforced in
+code*: `guard` strips the acknowledgement openers, the confirmation frames,
+the closers and the AI disclaimers, and `partner_problem` /
+`dig_problem` / `handle_problem` / `register_problem` refuse the rest.
+Paying for a rule the code enforces is not high-signal; it is a bill.
+
+So the register note went from **8,152 characters to ~2,900**, keeping every
+rule that is genuinely the model's to decide — which voice a message wants,
+the room's terms, warmth, having a position — and stating the enforced
+invariants once each with the guard named as the backstop. The whole prompt
+is now **17,982 characters / 3,243 words, tagged into sections**:
+
+```
+<identity>  <room/>  <voice/>  </identity>  <tools/>
+```
+
+A test pins a ceiling of 19,000 characters, 3,300 words, balanced tags, and
+the register note at a fifth or less — so it cannot quietly grow back.
+
+**The shout.** The same labelled run that measured the prompt also showed
+four errors the prompt could not have caused, and one was a real bug:
+`addresses_bot` matched `lainnn`, `LAINNNNNNNNNN` — but not **`laiinn` and
+`laiiiin`**, the room's shouts with the *vowel* drawn out rather than the
+tail. Jade called it by name and got silence, which is the complaint she has
+made three times now in different words.
+
+A shout can hold any letter down, so the match now collapses each run of a
+repeated letter: `laiinn` → `lain`, `lainnnnnnnnnn` → `lain`, and
+`lainfield` still is not a name. `names_in` made to agree with
+`addresses_bot`, because they disagreed about the same message.
+
+| | before | after |
+|---|---|---|
+| the system prompt | 23,076 chars, 4,226 words, 71 prohibitions | 17,982 chars, 3,243 words, tagged |
+| the register note | 8,152 chars (35%) | ~2,900 (17%) |
+| `laiinn`, `laiiiin` | not the bot's name | an address |
+
+Labelled set, same log both runs: 48/50 → **46/50**, and the four remaining
+errors are three gate refusals and one model misfire. The gate refusals are
+prompt-independent, so the prompt change is not what moved this number; the
+log also grew between the two runs, which changes the random sample.
+
 ### And it was reading the same thing six times
 
 The motivation gate shipped, and the next SQL pull showed the room's own

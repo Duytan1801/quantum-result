@@ -225,7 +225,8 @@ prompt = build_system_prompt({}, "", shared=False,
                               roster=PROMPT_ROSTER,
                               bot_name="Lain",
                               bot_aliases=("lain2", "lainy"))
-check_true("the prompt has the register rules", "Two registers" in prompt)
+check_true("the prompt has the register rules", "WORKING" in prompt
+           and "TALKING" in prompt)
 check_true("the prompt has the quiet rules", "When to answer" in prompt)
 check_true("the prompt names the people", "Jade" in prompt and "Lain" in prompt)
 check_true("the turn note says how to choose", "WORKING" in turn_note())
@@ -236,17 +237,17 @@ check_true("the prompt does not carry a credential",
 # been talking as friends all evening, and that is the single thing that
 # made it read as a helpdesk instead of a friend.
 check_true("the prompt says to match the room's register",
-           "Match the register of the room" in prompt)
+           "the way the room writes" in prompt)
 check_true("the prompt names the right pronouns",
-           "anh/em/a/e" in prompt and "'Bạn'" in prompt)
+           "anh" in prompt and "em" in prompt and "'Bạn'" in prompt)
 check_true("the prompt says facts do not need a formal voice",
-           "A fact does" in prompt and "formal voice" in prompt)
+           "the voice does not change because there is a task" in prompt)
 check_true("the prompt forbids the confirmation-word openers",
-           "Absolutely" in prompt and "Chắc chắn rồi" in prompt)
+           "confirmation word" in prompt)
 check_true("the prompt says not to use the name every time",
-           "tic, not warmth" in prompt)
+           "not with their name" in prompt)
 check_true("the prompt caps the length",
-           "Two or three sentences" in prompt)
+           "two or three sentences" in prompt)
 check_true("the prompt says to have a position",
            "not a helpdesk" in prompt)
 check_true("the prompt follows the language of the message",

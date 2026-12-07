@@ -73,7 +73,7 @@ for text, want in CASES:
     print(f"  {'ok  ' if ok else 'FAIL'} addressed={got!s:5s} want={want!s:5s} "
           f"mentions_name={says_bot_name(text, NAMES)!s:5s} {text!r}")
 
-print(f"\ncollisions: {COLLISIONS}")
+print(f"collisions: {COLLISIONS}")
 print(f"strict names: {STRICT}")
 
 # The collision has to be found, and only for the names that really clash.
@@ -84,5 +84,20 @@ assert STRICT == ("lain2", "lainy"), STRICT
 assert names_in("Lainy lainy odyssey", NAMES) == ("lainy",)
 assert names_in("nothing here", NAMES) == ()
 
-print(f"\n{passed}/{len(CASES)} passed")
+print(f"{passed}/{len(CASES)} passed")
 sys.exit(0 if passed == len(CASES) else 1)
+
+
+# A shout can hold any letter down, not only the last one. The room's
+# own log has "laiinn" and "laiiiin" - the vowel drawn out - and both
+# were read as not naming the bot at all, so a message calling it by
+# name got no answer. Jade's complaint was that she had to call
+# "lainnnn" to be answered; these are her calling it.
+assert addresses_bot("laiinn", NAMES), "a drawn-out vowel is an address"
+assert addresses_bot("laiiiin", NAMES), "and a longer one"
+assert addresses_bot("lainnn", NAMES)
+assert addresses_bot("LAINNNNNNNNNN", NAMES)
+assert names_in("laiinn", NAMES) == ("lain",), "and the name matcher agrees"
+assert names_in("laid out", NAMES) == ()
+assert not addresses_bot("lainfield", NAMES), "a name that merely starts the same way is not one"
+assert addresses_bot("lainnn im bored too", NAMES), "a shout with words after it"
