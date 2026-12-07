@@ -100,6 +100,28 @@ def _scope(group: str) -> str:
     return text
 
 
+EXTRACTION_INSTRUCTIONS = """You are reading one message from a chat room between
+friends who are a family. They write in lowercase, in Vietnamese and English
+mixed together, and most of what they say is affection, teasing, and things
+that happened to them today.
+
+Extract a fact even when it is small. These all count:
+
+  - who said something to whom: "anh told em to rest"
+  - how somebody is: "em is tired today", "em is feeling better now"
+  - what somebody is doing or plans to do: "em is studying for an exam"
+  - what they like or dislike: "em hates that song"
+  - what happened to them: "em's phone broke again"
+  - what is going on between two of them: "em and anh had a fight"
+
+A message of only affection - "lob u", "i miss you" - is a fact about how
+somebody feels about somebody. Say it that way.
+
+Do not invent a relationship that is not in the message. If the message is
+one person saying something about themselves, the fact is about that person.
+"""
+
+
 def _clients():
     """The LLM and the embedder, pointed at this project's own endpoints.
 
@@ -272,6 +294,7 @@ async def ingest(scope: str, who: str, text: str, when=None) -> bool:
                 reference_time=datetime.fromtimestamp(
                     when if when else time.time(), tz=timezone.utc),
                 group_id=_group(scope),
+                custom_extraction_instructions=EXTRACTION_INSTRUCTIONS,
             )
         except Exception as exc:
             print(f"graph ingest failed for {scope}: {str(exc)[:120]}")
@@ -366,9 +389,13 @@ async def backfill(scope: str, limit: int = 200) -> int:
         print(f"graph backfill could not read {scope}: {str(exc)[:100]}")
         return 0
 
-    said = [r for r in (rows or [])[-limit:]
-            if (r.get("content") or "").strip() and r.get("role") != "tool"]
+    said = [r for r in (rows or [])
+            if (r.get("content") or "").strip()
+            and r.get("role") != "tool"][-limit:]
     said = context.strip_tool_rows(said)
+    if not said:
+        print(f"graph backfill: nothing in {scope} to rebuild from")
+        return 0
     went = 0
     for row in said:
         text = (row.get("content") or "").strip()
@@ -377,9 +404,9 @@ async def backfill(scope: str, limit: int = 200) -> int:
         who = (row.get("name") or "the bot" if row.get("role") == "assistant"
                else row.get("name") or "someone")
         when = row.get("created_at")
-        try:
-            from datetime import datetime
+        from datetime import datetime, timezone
 
+        try:
             stamp = (datetime.fromisoformat(str(when)).timestamp()
                      if when else time.time())
         except Exception:
@@ -391,6 +418,7 @@ async def backfill(scope: str, limit: int = 200) -> int:
                 source_description=str(scope),
                 reference_time=datetime.fromtimestamp(stamp, timezone.utc),
                 group_id=_group(scope),
+                custom_extraction_instructions=EXTRACTION_INSTRUCTIONS,
             )
             went += 1
         except Exception as exc:

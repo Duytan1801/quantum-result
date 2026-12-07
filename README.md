@@ -613,6 +613,33 @@ it is now gitignored and removed.) So the episodes come from the room's own
 record in Supabase, which does survive, and `graph_memory.backfill()`
 rebuilds the graph from it at startup. A lost graph is a rebuild, not a hole.
 
+**Meausred, and the honest result is negative.** Six of the room's own
+messages, ingested with extraction instructions written for a chat between
+friends - affection, teasing, plans, who said what to whom:
+
+| message | seconds | facts extracted |
+|---|---|---|
+| "go on then, don't be late on my account" | 161.7 | 0 |
+| "i will :>>>>" | 247.7 | 0 |
+| "luv u too, honey" | 501.1 | 0 |
+| "or любовь моя" | 212.1 | 0 |
+| "lain i miss her" | 251.9 | 0 |
+| "!proactive" | 177.2 | 0 |
+| | **~4.3 min each** | **0 of 6** |
+
+The mechanism works - an earlier run extracted `"jade_m8 wants to take a
+break from statistics exam"` from `"jade is exhausted and wants to take a
+break"`, which is a real entity-relationship triple. But it works on *action*
+statements, and this room's register is affection and teasing, where there is
+no triple to extract. Writing custom extraction instructions for it did not
+change the count.
+
+So **no "implemented successfully" message has been posted to #model**, and
+none should be until it is. The announcement is wired, gated on the graph
+really being up, and logged at every gate - but a claim made in the room that
+is not true in the process is worse than no claim, which is the standard the
+rest of this project is held to.
+
 **Honest about what is not measured yet.** Ingesting one message costs
 several LLM calls, and measured on this room: **roughly one message every
 six minutes**, so it cannot run live in the hot path — which is another
