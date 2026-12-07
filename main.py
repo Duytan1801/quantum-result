@@ -894,6 +894,16 @@ def proactive_status():
                f" error={READY.get('error') or 'none'}")
     out.append(f"rooms known in memory: {list(SHARED_CHANNELS.keys()) or 'none'}")
 
+    # The relational layer, and the one-time announcement about it. Both are
+    # on this page because both were silent: the announcement did not fire
+    # the first time and there was nothing on any page to say why.
+    try:
+        import graph_memory
+
+        out.append(f"graph memory: {graph_memory.status()}")
+    except Exception as exc:
+        out.append(f"graph memory: unknown ({exc})")
+
     try:
         from storage import db_list_chat_channels
 
