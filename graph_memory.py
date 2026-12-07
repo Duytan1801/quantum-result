@@ -336,6 +336,73 @@ async def recall(scope: str, query: str, limit: int = 6) -> list[str]:
     return [f for f in out if f][:limit]
 
 
+async def backfill(scope: str, limit: int = 200) -> int:
+    """Rebuild this room's graph from the record that survives.
+
+    The embedded driver keeps the graph in a file, and a file on a hosting
+    platform's disk is not a durable thing - the live path is
+    `/opt/render/project/src/.graph`, which is wiped on every deploy. So the
+    graph is not where the room's memory lives; it is an *index over* the
+    memory that lives in the room's own record.
+
+    That is also the honest answer to the latency problem below: the graph
+    does not need to be built one message at a time in the hot path, because
+    it can be rebuilt from the durable store whenever it is lost. A lost
+    graph is a rebuild, not a hole.
+
+    Returns how many rows went in.
+    """
+    if not enabled(scope):
+        return 0
+    built = await graph()
+    if built is None:
+        return 0
+    try:
+        from storage import db_get_history_all
+        import context
+
+        rows = await db_get_history_all([scope])
+    except Exception as exc:
+        print(f"graph backfill could not read {scope}: {str(exc)[:100]}")
+        return 0
+
+    said = [r for r in (rows or [])[-limit:]
+            if (r.get("content") or "").strip() and r.get("role") != "tool"]
+    said = context.strip_tool_rows(said)
+    went = 0
+    for row in said:
+        text = (row.get("content") or "").strip()
+        if not text:
+            continue
+        who = (row.get("name") or "the bot" if row.get("role") == "assistant"
+               else row.get("name") or "someone")
+        when = row.get("created_at")
+        try:
+            from datetime import datetime
+
+            stamp = (datetime.fromisoformat(str(when)).timestamp()
+                     if when else time.time())
+        except Exception:
+            stamp = time.time()
+        try:
+            await built.add_episode(
+                name=str(who),
+                episode_body=f"{who}: {text}",
+                source_description=str(scope),
+                reference_time=datetime.fromtimestamp(stamp, timezone.utc),
+                group_id=_group(scope),
+            )
+            went += 1
+        except Exception as exc:
+            # One message that will not go in is not a reason to stop; the
+            # rest of the room is still worth having.
+            print(f"graph backfill: skipped one message ({str(exc)[:70]})")
+            continue
+    _state["ingested"] += went
+    print(f"graph backfill: {went} of {len(said)} messages from {scope}")
+    return went
+
+
 def status() -> dict:
     """What the graph has been doing, for the status page."""
     return {

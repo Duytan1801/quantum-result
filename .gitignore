@@ -10,3 +10,7 @@ tests/answer.txt
 tests/probe/
 tests/*.log
 .venv/
+
+# The graph is a derived index, rebuilt from the room's own record.
+# It is never source.
+.graph/
