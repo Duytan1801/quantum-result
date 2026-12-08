@@ -537,6 +537,28 @@ feature, and the turn-taking paper's own ablation is that audio-visual input
 does not beat text on any of the three tasks. If voice is wanted it is for the
 room, not for the decision.
 
+### And the reads list was remembered on only one of the two paths
+
+On the eighth, the live room showed **fifteen `proactive_read` rows of the
+same subject inside a quarter of an hour** — and the previous day's fix, which
+made the list survive a deploy, had already shipped. Both were true at once:
+the persistence worked, and the list stayed empty.
+
+The cause was narrower than the symptom. `remember_read` was called on the
+silent-read branch — the path the feature was invented for — and on nothing
+else. Fifteen of fifteen of those lookups came down the *other* path, the one
+that arrives with a line rather than on its own. So a lookup that comes with a
+line was still a lookup, and the next decision was never told.
+
+Now every lookup that keeps what it read is remembered, and there is a test
+that counts them: two call sites, two `remember_read` calls, and the read is
+only remembered when there was something to read.
+
+This is the fourth time this week that the bug was not the rule but the
+wiring — the handle check nobody handed the subject, the repeat check nobody
+gave whole lines, the reads list nobody stored, and now the reads list nobody
+called on half its paths.
+
 ### The room's memory is a graph now, not a list
 
 Graphiti (getzep/graphiti) is wired in, behind a switch that is on in

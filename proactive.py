@@ -1975,6 +1975,15 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     if query:
         print(f"proactive: looking up {query!r}")
         found = await gather(query, channel_id=channel_id)
+        # And remember having read it, whichever path the lookup came down.
+        # It used to be remembered only on the silent-read branch, which is
+        # where the idea was born - and the live room showed the cost: on
+        # the eighth, fifteen `proactive_read` rows of the same subject
+        # inside a quarter of an hour, all of them this branch, because a
+        # lookup that comes with a line is still a lookup and the next
+        # decision still has to know about it.
+        if found:
+            remember_read(channel_id, query)
 
     from prompts import voice_examples
 

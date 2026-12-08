@@ -1147,4 +1147,44 @@ def test_the_moment_decision_is_told_what_she_already_read():
                once.count("reads=state.reads") >= 2)
 
 
+
+def test_everything_she_reads_is_remembered():
+    print()
+    print("=" * 70)
+    print("EVERYTHING SHE READS IS REMEMBERED")
+    print("=" * 70)
+
+    # The live room, on the eighth: fifteen `proactive_read` rows of the
+    # same subject inside a quarter of an hour. `remember_read` was called
+    # on the silent-read branch only - the branch the feature was invented
+    # for - and every one of those fifteen came down the other path, the
+    # lookup that arrives with a line instead of on its own. So the list
+    # stayed empty, the next decision was never told, and it read the same
+    # thing again.
+    import inspect
+
+    once = inspect.getsource(proactive.speak_once)
+    # Every gather that keeps what it read is followed by remembering it.
+    keeps = once.count("gather(query, channel_id=channel_id)")
+    remembers = once.count("remember_read(channel_id, query)")
+    check_true(f"each of the {keeps} lookups that keep is remembered",
+               keeps == remembers and keeps >= 2)
+    check_true("and it is remembered only when there was something to read",
+               "if found:" in once)
+
+    # And the list survives, which is the other half of it: a list in
+    # memory is a list a deploy wipes.
+    state = proactive.ChannelState()
+    state.reads = ["cailon meaning in english", "lob u meaning"]
+    proactive._changed(state, "reads")
+    fields = proactive._state_fields(state)
+    check_true("the reads are a stored field", "reads" in fields)
+    back = proactive.ChannelState()
+    proactive._apply_state(back, {"reads": fields["reads"]})
+    check("and they come back as they went in", back.reads, state.reads)
+
+
+test_everything_she_reads_is_remembered()
+
+
 asyncio.run(main())
