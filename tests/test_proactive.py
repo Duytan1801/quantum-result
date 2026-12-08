@@ -624,6 +624,7 @@ async def main():
     test_a_cheap_quiet_is_an_opinion_not_the_verdict()
     test_the_floor_is_not_a_mute_switch()
     test_the_example_check_measures_something()
+    test_her_own_lines_have_one_shape_everywhere()
 
 
 
@@ -1355,6 +1356,44 @@ def test_the_example_check_measures_something():
     check_true("an example echoed back still is not", not ok2)
     check_true("and it is refused for the right reason",
                "word for word" in why)
+
+
+
+def test_her_own_lines_have_one_shape_everywhere():
+    print()
+    print("=" * 70)
+    print("HER OWN LINES HAVE ONE SHAPE EVERYWHERE")
+    print("=" * 70)
+
+    # The live room, on the eighth: `'tuple' object has no attribute
+    # 'lower'` every other tick. `_said_before` returns (who, said) pairs -
+    # which is what `repeats` reads - and the no-caller path produced bare
+    # strings, which is what `_same_remark` reads. Both readers were right
+    # and neither was served by guessing, so the pair reached a word-check
+    # and the check died.
+    import inspect
+
+    once = inspect.getsource(proactive.speak_once)
+    check_true("the caller's pairs are kept",
+               "pairs.append((str(item[0]), str(item[1])))" in once)
+    check_true("and so is a bare line",
+               'pairs.append(("the bot", str(item)))' in once)
+    check_true("her own lines are held separately for the self-check",
+               "hers = [said for who, said in said_before" in once)
+
+    # And the word-check takes either shape rather than dying on the one it
+    # was not thinking of.
+    pairs = [("the bot", "i said that already"), ("jade_m8", "hi")]
+    plain = ["i said that already"]
+    for label, given in (("pairs", pairs), ("bare lines", plain)):
+        check_true(f"{label} do not crash the repeat check",
+                   proactive.repeats("i said that already", given))
+
+    # The repeat check still has to see the whole line - it was reading the
+    # last forty of the bot's own lines, which is the fix that caught the
+    # Khmer Rouge repeat.
+    check("and the window spans conversations",
+          proactive.SAME_REMARK_WINDOW, 40)
 
 
 asyncio.run(main())
