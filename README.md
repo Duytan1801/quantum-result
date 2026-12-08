@@ -680,6 +680,30 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### And nothing had a timeout, so the tick could hang for forty minutes
+
+The decision log was honest, the tick reported no error, and the bot still
+said nothing for forty minutes. Both of those were true at once, which was the
+clue: the tick was not failing, it was *waiting*.
+
+`config.nvidia_client` was built with no timeout and the SDK's default
+`max_retries` of two. The OpenAI SDK's default timeout is ten minutes, so one
+hung call can hold for thirty — inside the one function that decides whether
+this room is ever spoken to, on a loop whose every other iteration correctly
+returns *"the bot is busy"*.
+
+So:
+
+| | |
+|---|---|
+| every NVIDIA call | a 90-second ceiling, one retry |
+| the whole moment decision | a 180-second ceiling, after which the tick logs it and moves on |
+
+The second is the one that matters, because it does not depend on the library
+being well behaved: a room can never be held hostage by a model call, whatever
+that call is doing. A decision that times out is logged on the status page
+rather than hidden, and the tick goes round again.
+
 ### And the last gate was measuring something with no signal in it
 
 The tick was working, the gate was open, and the decision log — once it was

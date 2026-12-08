@@ -372,7 +372,16 @@ if not NVIDIA_API_KEY:
         "values."
     )
 
-nvidia_client = AsyncOpenAI(base_url=NVIDIA_API_URL, api_key=NVIDIA_API_KEY or "not-used")
+# The shared NVIDIA client. The timeout matters more than it looks: the SDK's
+# default is ten minutes with two retries, which is thirty minutes a single
+# hung call can hold, and the proactive tick waits on exactly that call. The
+# live room showed it - a room with the gate open and no errors, silent for
+# forty minutes because one call never came back. The deep-research path
+# asks for its own longer ceiling where it needs one.
+nvidia_client = AsyncOpenAI(base_url=NVIDIA_API_URL,
+                            api_key=NVIDIA_API_KEY or "not-used",
+                            timeout=float(os.getenv("NVIDIA_TIMEOUT", "90")),
+                            max_retries=1)
 groq_client = (
     AsyncOpenAI(base_url=GROQ_API_URL, api_key=GROQ_API_KEY or "not-used")
     if GROQ_API_KEY

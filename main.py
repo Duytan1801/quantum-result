@@ -1883,22 +1883,36 @@ async def _tick_channel(cid: str, news, now: float) -> None:
         own_aliases = tuple(n for n in bot_name_variants(bot.user)
                              if n.lower() != own_name.lower())
 
-        async with _channel_lock(cid):
-            line = await speak_once(
-                channel_id=cid,
-                channel=channel,
-                bot=bot,
-                bot_name=own_name,
-                bot_aliases=own_aliases,
-                roster=roster,
-                lines=lines,
-                said_before=said,
-                people=roster_line(roster),
-                channel_name=getattr(channel, "name", cid),
-                now=now,
-                news=news,
-                model=await _room_model(cid),
-            )
+        # And a ceiling on the whole thing. The tick is every minute and it
+        # is the only thing that decides whether this room gets spoken to,
+        # so a model call that never comes back must not be able to hold it.
+        # The live room showed what that costs: the gate open, no errors on
+        # the page, and forty minutes of silence because one call was still
+        # waiting.
+        try:
+            async with _channel_lock(cid):
+                line = await asyncio.wait_for(
+                    speak_once(
+                        channel_id=cid,
+                        channel=channel,
+                        bot=bot,
+                        bot_name=own_name,
+                        bot_aliases=own_aliases,
+                        roster=roster,
+                        lines=lines,
+                        said_before=said,
+                        people=roster_line(roster),
+                        channel_name=getattr(channel, "name", cid),
+                        now=now,
+                        news=news,
+                        model=await _room_model(cid),
+                    ),
+                    timeout=float(os.getenv("SPEAK_ONCE_TIMEOUT", "180")))
+        except asyncio.TimeoutError:
+            print(f"proactive: {cid} took too long to decide - moving on")
+            LAST_TICK_ERROR["error"] = "the moment took too long to decide"
+            LAST_TICK_ERROR["at"] = time.strftime("%H:%M:%S")
+            return
         if line:
             LAST_BOT_REPLY[cid] = time.time()
     except Exception as exc:
