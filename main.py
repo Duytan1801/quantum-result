@@ -1916,6 +1916,13 @@ async def _tick_channel(cid: str, news, now: float) -> None:
         if line:
             LAST_BOT_REPLY[cid] = time.time()
     except Exception as exc:
+        # Recorded, not just printed. This handler used to swallow
+        # everything it caught, so a room that stopped being spoken to had
+        # no error on the page and no decision in the log - which is
+        # exactly how the last one stayed invisible: the gate open, the
+        # tick running, and a room nobody had said anything to in an hour.
+        LAST_TICK_ERROR["error"] = f"{cid}: {exc}"[:300]
+        LAST_TICK_ERROR["at"] = time.strftime("%H:%M:%S")
         print(f"proactive: could not speak in {cid}: {exc}")
 
 
