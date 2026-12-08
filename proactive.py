@@ -1234,6 +1234,47 @@ def _rested_subjects(subjects, stamps, now: float) -> set:
     return rested
 
 
+def _same_read(query: str, reads) -> bool:
+    """Is this something she has already read up in this room?
+
+    The decision is told what it has already read, and a small model told
+    that sometimes reads the same thing anyway - so this checks rather
+    than trusts, exactly as `_same_subject` does for subjects. The live
+    room on the eighth: the prompt named the previous read at it, the
+    reads list held it, and the model read the same page four more times
+    inside a quarter of an hour.
+
+    Two lookups are the same when they name the same thing. The room's
+    own spellings drift - "cailonma meaning", "cailon meaning", "what
+    does cailon mean" - so a shared word is enough when the query is
+    short, and half the new query's words being already read is enough
+    when it is long.
+    """
+    new_words = _subject_words(query)
+    if not new_words:
+        return False
+    for old in (reads or []):
+        old_words = _subject_words(str(old))
+        if not old_words:
+            continue
+        # Spelling drift counts. The room's own queries went "cailonma
+        # meaning" and then "what does cailon mean" - not one letter in
+        # common, and the same page read four more times. So a word
+        # matches when one is the start of the other, which is what a
+        # typo is: long enough to be a real prefix and not an accident
+        # of short words.
+        shared = {a for a in new_words if any(
+            (a.startswith(b) or b.startswith(a)) and min(len(a), len(b)) >= 4
+            for b in old_words)}
+        if not shared:
+            continue
+        if len(new_words) <= 3 or len(old_words) <= 3:
+            return True
+        if len(shared) / len(new_words) >= 0.5:
+            return True
+    return False
+
+
 def _same_subject(new: str, used) -> bool:
     """Is this the subject she has already brought up?
 
@@ -1412,6 +1453,15 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
             if kind:
                 if used and _same_subject(target, used):
                     # The same story again. Ask once more, more plainly.
+                    repeated = True
+                    continue
+                if reads and _same_read(query, reads):
+                    # The same lookup again. The prompt says not to and the
+                    # model reads it anyway - so the answer is checked here
+                    # as well, and a lookup already in the list is asked
+                    # about once more with the list named at it.
+                    print(f"proactive: {query!r} was already read here - "
+                          f"looking for something else")
                     repeated = True
                     continue
                 # And how strongly it was wanted. A decision that arrives

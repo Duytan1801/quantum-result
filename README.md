@@ -559,6 +559,35 @@ wiring — the handle check nobody handed the subject, the repeat check nobody
 gave whole lines, the reads list nobody stored, and now the reads list nobody
 called on half its paths.
 
+### Being told and doing it anyway
+
+The reads list was handed over to the moment decision on the eighth. The
+list held the previous read. The prompt named it at the model — and the
+model read the same page **four more times inside a quarter of an hour**,
+which the live room's own record shows.
+
+That is the same failure the daughter-register rules had: a rule in a prompt
+is a request, and a request that has failed twice stops being one. So
+`_same_read` exists now, and it is wired into the decision rather than
+trusted:
+
+```
+proactive: 'what does cailon mean' was already read here
+           - looking for something else
+```
+
+It refuses a read it has already done, asks once more, and stays quiet if it
+comes back the same. Spelling drift counts — the room wrote *"cailonma
+meaning"* and then *"what does cailon mean"*, with not one word in common —
+so a word matches when one is the start of the other, and a short prefix
+does not, because `ai` and `aiviz` are different things and a check that
+called them the same would refuse every lookup about anything.
+
+And the harness had the same bug in a smaller way: a test appended after
+`asyncio.run(main())` ran after `main()` had already called `sys.exit`, so
+its failure could not be seen by `run_all`. That is how a FAIL sat inside a
+green suite. Both tests are called from `main()` now.
+
 ### The room's memory is a graph now, not a list
 
 Graphiti (getzep/graphiti) is wired in, behind a switch that is on in

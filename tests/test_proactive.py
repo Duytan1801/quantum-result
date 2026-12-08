@@ -619,6 +619,8 @@ async def main():
     test_a_refused_line_means_say_something_else()
     test_the_moment_decision_is_scored()
     test_the_moment_decision_is_told_what_she_already_read()
+    test_everything_she_reads_is_remembered()
+    test_a_read_that_was_alreadydone_is_refused()
 
 
 
@@ -1184,7 +1186,50 @@ def test_everything_she_reads_is_remembered():
     check("and they come back as they went in", back.reads, state.reads)
 
 
-test_everything_she_reads_is_remembered()
+def test_a_read_that_was_alreadydone_is_refused():
+    print()
+    print("=" * 70)
+    print("A READ THAT WAS ALREADY DONE IS REFUSED")
+    print("=" * 70)
+
+    # The live room, on the eighth. The reads list was handed over to the
+    # moment decision, the list held the previous read, the prompt named it
+    # at the model - and the model read the same page four more times
+    # inside a quarter hour. Being told and doing it anyway is the same
+    # failure the daughter-register rules had, so it is checked here too.
+    from proactive import _same_read
+
+    reads = ["cailonma meaning"]
+    for query in ("cailon meaning", "what does cailon mean",
+                  "cailonma meaning", "cailon"):
+        check_true(f"{query!r} is refused - it is the same read",
+                   _same_read(query, reads))
+    for query in ("elon musk x mail", "milwaukee protocol rabies",
+                  "what is a borel measurable"):
+        check_true(f"{query!r} is not", not _same_read(query, reads))
+
+    # Spelling drift counts, which is what the room actually wrote: the
+    # queries went "cailonma meaning" and then "what does cailon mean",
+    # with not one word in common.
+    check_true("a typo is the same read",
+               _same_read("khmer rouge national bank",
+                          ["the history of the khmer rouge economy"]))
+
+    # But a short prefix is not a match - "ai" and "aiviz" are different
+    # things, and a check that calls them the same would refuse every
+    # lookup about anything.
+    check_true("a short prefix is not a read",
+               not _same_read("aiviz", ["ai"]))
+
+    # And the check is wired into the decision, not just written: a
+    # repeated read asks once more, like a repeated subject does.
+    import inspect
+
+    src = inspect.getsource(proactive.decide_moment)
+    check_true("the decision checks the read as well as the subject",
+               "_same_read(query, reads)" in src)
+    check_true("and a repeated read asks again rather than being trusted",
+               "was already read here" in src)
 
 
 asyncio.run(main())
