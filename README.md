@@ -588,6 +588,43 @@ And the harness had the same bug in a smaller way: a test appended after
 its failure could not be seen by `run_all`. That is how a FAIL sat inside a
 green suite. Both tests are called from `main()` now.
 
+### And the decider is the capable model, because the cheap one cannot answer
+
+The question was asked directly: is step-5 better than Nemotron for this
+decision? Measured, at the budget the decision actually runs at (120 tokens),
+on the room's own contexts:
+
+| model | time | answer |
+|---|---|---|
+| `nemotron-3.5-bolt-e4b` | 2.4s | `SPEAK curious | initiating contact | ... | 3 | exploration` — **malformed** |
+| `nemotron-3.5-super-vl-120b` | 0.4s | `QUIET The room is quiet and I am not answering...` — **usable** |
+| `stepfun-ai/step-5-preview` | 12.1s | `''` — **empty** |
+
+So the answer is no, and for a reason that is not about quality. **Step-5 is a
+reasoning model**: at 120 tokens it spends the whole budget reasoning and emits
+nothing at all — 12 seconds for an empty string. Given 3,000 tokens it answers
+well, but in 118 seconds, which is a minute and a half of a live room's life
+per decision on a once-a-minute tick. It cannot be the decider.
+
+And Bolt, which used to be first on the theory that the judgement is simple,
+answered with malformed output twice on the room's own contexts — `SPEAK 3 | ...`
+with the *score* where the kind belongs, `SPEAK dynamics | ...` with a motivation
+word as the kind. The parser rejected both, so every tick paid for a call that
+could not be used.
+
+So `MOMENT_MODELS` is now `(super-VL, bolt)`: the capable model decides, and a
+malformed or empty answer falls through to the next model as the failure it is,
+rather than being taken as an opinion. Replayed on the room as it stood:
+
+```
+the sixth   super-vl 1.0s  QUIET "the room has already heard my last two lines..."
+the seventh super-vl 1.0s  SPEAK follow_up | jade's lithromantic question | 4
+the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meaning
+```
+
+Three days of silence became two of three days speaking, from one well-formed
+call each.
+
 ### Why the room had no unprompted lines for three days
 
 The room was busy on the sixth and the seventh — 81 and 41 human messages —

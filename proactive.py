@@ -137,15 +137,33 @@ KINDS = ("follow_up", "check_in", "join",
          SILENT_ACTION)
 
 
-# The little model that decides whether there is a moment. Bolt is small,
-# quick and cheap, and the question is a simple judgement; the strong
-# model writes the line afterwards, if there is one to write.
+# The model that decides whether there is a moment.
 #
-# Both of these are NVIDIA's, like the presence scanner. A decision about
-# whether to speak in a room is a scan of that room, and a scan that
-# quietly fell through to another provider would be another model's
-# opinion rather than a fallback for a failed one.
-MOMENT_MODELS = (BOLT_MODEL, NVIDIA_MODEL)
+# This used to be (BOLT_MODEL, NVIDIA_MODEL) - cheap first, on the theory
+# that the judgement is simple. Measured on the room's own contexts, that
+# theory was wrong in the way that matters: the cheap model answered with
+# malformed output twice (`SPEAK 3 | ...` with the score where the kind
+# belongs, `SPEAK dynamics | ...` with a motivation word as the kind), and
+# the parser rejected both - so every tick paid for a call that could not
+# be used, and on the days the room was busiest the question of whether
+# there was anything to say was being settled by whichever model happened
+# to emit something parseable.
+#
+# The measurement, at the budget the decision actually runs at:
+#
+#     bolt       0.8s  'SPEAK curious | initiating contact | ... | 3 | ...'  malformed
+#     super-vl   0.4s  'QUIET The room is quiet and I am not answering...'   usable
+#     step-5    12.1s  ''                                                   empty
+#
+# Super-VL is the faster of the two Nemotrons and the only one of the two
+# that reliably emits the form. So it decides, and Bolt stays in the chain
+# as the fallback for a failure rather than as the first opinion.
+#
+# Both are NVIDIA's, like the presence scanner. A decision about whether
+# to speak in a room is a scan of that room, and a scan that quietly fell
+# through to another provider would be another model's opinion rather
+# than a fallback for a failed one.
+MOMENT_MODELS = (NVIDIA_MODEL, BOLT_MODEL)
 
 
 # ---------------------------------------------------------------------------
@@ -1486,24 +1504,21 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                           f"{MOMENT_MOTIVATION} - keeping quiet")
                     return "", "", ""
                 return kind, target, query
-            # A clean QUIET is an answer too - but not necessarily a final
-            # one. The chain runs cheap model first, and the room's own
-            # record shows what that costs when a cheap opinion is allowed
-            # to be the last word: three days of a talking room and an
-            # unprompted-silent bot, because the small model read a thin
-            # context and said "nothing to connect to". The answering path
-            # already has this shape - the scanner says quiet and the
-            # deciding model still weighs in - and the asymmetry is the
-            # same here: a wrong QUIET costs the room days, a wrong SPEAK
-            # costs one line that the motivation floor and the repeat
-            # checks both see.
+            # The first model that answers decides. A clean QUIET is an
+            # answer, not a failure, and it ends the decision - which is
+            # what the order is for now: the capable model is first, so the
+            # first well-formed QUIET is the capable model's.
             #
-            # So the last model's QUIET is final. An earlier one is an
-            # opinion, and the next model is asked whether it agrees.
+            # What falls through is a model that could not answer at all:
+            # nothing came back, or what came back is not the form. Bolt
+            # does that - measured twice on the room's own contexts it
+            # wrote `SPEAK 3 | ...` with the score where the kind belongs,
+            # and `SPEAK dynamics | ...` with a motivation word as the
+            # kind. That is a failed call, not an opinion, and treating it
+            # as one is how the room ended up with whichever model happened
+            # to emit something parseable.
             if text.strip().upper().startswith("QUIET"):
-                if model == MOMENT_MODELS[-1]:
-                    return "", "", ""
-                continue
+                return "", "", ""
         if not repeated:
             break
     return "", "", ""

@@ -1257,12 +1257,28 @@ def test_a_cheap_quiet_is_an_opinion_not_the_verdict():
     check_true("the chain has somewhere to fall to",
                len(proactive.MOMENT_MODELS) >= 2)
 
-    # And the ordering is deliberate: cheap first for the common case,
-    # strong as the one whose opinion counts.
-    check("the cheap model is first", proactive.MOMENT_MODELS[0],
-          proactive.BOLT_MODEL)
-    check("and the strong one last", proactive.MOMENT_MODELS[-1],
+    # And the ordering is the measurement, not a preference. The cheap
+    # model answered with malformed output twice on the room's own
+    # contexts - `SPEAK 3 | ...` with the score where the kind belongs -
+    # and it is also the slower of the two Nemotrons once the retry it
+    # forces is counted. So the capable model decides and the cheap one
+    # is the fallback for a failure.
+    check("the capable model decides", proactive.MOMENT_MODELS[0],
           proactive.NVIDIA_MODEL)
+    check("and the cheap one is the fallback", proactive.MOMENT_MODELS[-1],
+          proactive.BOLT_MODEL)
+
+    # Measured, so it does not have to be argued again:
+    #
+    #   bolt      2.4s  'SPEAK curious | initiating contact | ...'  malformed
+    #   super-vl  0.4s  'QUIET The room is quiet and ...'           usable
+    #   step-5   12.1s  ''                                          empty
+    #
+    # Step-5 is a reasoning model: at the 120-token budget this decision
+    # runs at, it spends the whole budget reasoning and emits nothing.
+    # It cannot be the decider, and it is not.
+    check_true("the decision is not a reasoning model",
+               "step" not in str(proactive.MOMENT_MODELS[0]).lower())
 
 
 asyncio.run(main())
