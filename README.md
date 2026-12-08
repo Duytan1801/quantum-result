@@ -680,6 +680,41 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### It talks
+
+```
+this hour: 1
+last decision (17:59:37): said - if i ever get breached i hope they only take my lob u texts
+```
+
+An unprompted line, in the room's own register, about the room's own typo —
+which is what this part of the bot is for.
+
+The full chain of causes, in the order they were found, and none of them
+visible until the previous one was fixed:
+
+| # | what was wrong | what it cost |
+|---|---|---|
+| 1 | the score floor was 4, and this room's register scores 2 | every decision refused, logged as "nothing worth saying" |
+| 2 | the log recorded every refusal the same way | a mute switch indistinguishable from an empty room |
+| 3 | the cheap model decided, and emits malformed output | the capable model was never asked |
+| 4 | the overlap check scored 83% for a real line and 83% for a canned echo | every line refused, with no signal in the metric |
+| 5 | nothing had a timeout | the tick hung for forty minutes |
+| 6 | `_tick_channel` swallowed its own exceptions | no error on the page, no decision in the log |
+| 7 | `said_before` was pairs to one reader and strings to the other | `'tuple' object has no attribute 'lower'`, every other tick |
+| 8 | the examples were four sentences of one shape | the model echoed them, so `check_line` refused its own output |
+
+The pattern across all eight, and it is the same one this project has now hit
+four times in a week: **a check that exists but is never handed its input, or
+is handed the wrong shape.** Each one was invisible because the thing it broke
+was the bot's quietest function, and a bot that says nothing looks exactly like
+a bot with nothing to say.
+
+What made the difference was not a better fix but better instrumentation —
+the decision log naming its reason, and the tick's errors on the status page.
+Six of the eight were already obvious in the code; nobody could see them
+because every failure was being recorded as an absence.
+
 ### And a tuple was reaching a word-check every other tick
 
 The errors were finally visible, and the status page said:

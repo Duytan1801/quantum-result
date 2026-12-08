@@ -1908,7 +1908,7 @@ async def _tick_channel(cid: str, news, now: float) -> None:
                         news=news,
                         model=await _room_model(cid),
                     ),
-                    timeout=float(os.getenv("SPEAK_ONCE_TIMEOUT", "180")))
+                    timeout=float(os.getenv("SPEAK_ONCE_TIMEOUT", "300")))
         except asyncio.TimeoutError:
             print(f"proactive: {cid} took too long to decide - moving on")
             LAST_TICK_ERROR["error"] = "the moment took too long to decide"
