@@ -44,6 +44,8 @@ rule from `scopes.is_test_scope` applies here too: a test room contributes
 nothing.
 """
 
+import asyncio
+import json
 import os
 import time
 
@@ -354,8 +356,9 @@ async def recall(scope: str, query: str, limit: int = 6) -> list[str]:
         # Discord handle produces a fact saying `jade_m8` - which would be
         # handed straight to the prompt and reintroduce the exact defect
         # `handle_problem` refuses. Same repair, same reason.
-        from proactive import clean_subject, _known_people
-        out.append(clean_subject(str(fact).strip(), _known_people()))
+        from proactive import _people_pairs, clean_subject, state_for
+        out.append(clean_subject(str(fact).strip(),
+                                 _people_pairs(state_for(scope))))
     return [f for f in out if f][:limit]
 
 
@@ -428,16 +431,165 @@ async def backfill(scope: str, limit: int = 200) -> int:
             continue
     _state["ingested"] += went
     print(f"graph backfill: {went} of {len(said)} messages from {scope}")
+    # And the whole thing goes into the changelog, because the room treats
+    # that channel as the bot's brain and wants to watch it being built.
+    if went:
+        await publish(scope)
     return went
 
 
 def status() -> dict:
     """What the graph has been doing, for the status page."""
     return {
-        "on": bool(os.getenv("GRAPH_MEMORY", "0").lower()
-                   not in ("0", "false", "no")),
+        "on": bool(os.getenv("GRAPH_MEMORY", "0").strip().lower()
+                   not in ("", "0", "false", "no")),
         "built": is_available(),
         "path": GRAPH_PATH,
         "ingested": _state["ingested"],
         "queries": _state["queries"],
     }
+
+
+async def dump(scope: str) -> str:
+    """The whole graph for this room, as text a person can read.
+
+    The room asked to be able to measure it, and a graph that cannot be
+    looked at cannot be measured. So this is the graph itself: every entity,
+    every fact held about it, and - the part that matters - which of those
+    facts is still true and which has been superseded. That second column is
+    the whole feature, and it is the thing a flat table hides.
+
+    `invalid_at` is when a fact stopped being true. It is not a deletion:
+    the graph keeps it, which is how it can answer "what was true then"
+    alongside "what is true now".
+    """
+    built = await graph()
+    if built is None:
+        return "(the graph is not up)"
+    group = _group(scope)
+    driver = built.driver
+    try:
+        nodes = await driver.entity_node_ops.get_by_group_ids(driver, [group])
+        edges = await driver.entity_edge_ops.get_by_group_ids(driver, [group])
+    except Exception as exc:
+        return f"(could not read the graph: {str(exc)[:120]})"
+
+    by_uuid = {n.uuid: n.name for n in nodes or []}
+    live = [e for e in edges or [] if getattr(e, "invalid_at", None) is None]
+    dead = [e for e in edges or [] if getattr(e, "invalid_at", None) is not None]
+
+    lines = [
+        f"GRAPH {scope}",
+        "",
+        f"entities: {len(nodes or [])}   facts: {len(edges or [])}   "
+        f"still true: {len(live)}   superseded: {len(dead)}",
+        "",
+        "entities:",
+    ]
+    for node in nodes or []:
+        summary = (getattr(node, "summary", "") or "").strip()
+        lines.append(f"  · {node.name}"
+                     + (f" — {summary[:70]}" if summary else ""))
+    lines.append("")
+    lines.append("what is true now:")
+    for edge in sorted(live, key=lambda e: str(e.valid_at or "")):
+        a = by_uuid.get(edge.source_node_uuid, "?")
+        b = by_uuid.get(edge.target_node_uuid, "?")
+        lines.append(f"  · {a} → {b}: {edge.fact}")
+    if dead:
+        lines.append("")
+        lines.append("what is no longer true (kept, not deleted):")
+        for edge in sorted(dead, key=lambda e: str(e.valid_at or "")):
+            a = by_uuid.get(edge.source_node_uuid, "?")
+            b = by_uuid.get(edge.target_node_uuid, "?")
+            lines.append(f"  · {a} → {b}: {edge.fact} "
+                         f"[invalidated {str(edge.invalid_at)[:10]}]")
+    if not (nodes or []):
+        lines.append("  (empty)")
+    return chr(10).join(lines)
+
+
+CHANGELOG_CHANNEL = "1579723411557449778"
+
+
+def _post_changelog(body: str) -> bool:
+    """One message into the changelog, from the bot's own token.
+
+    The same poster push.py uses: the token is read from the environment and
+    never written anywhere, because a bot's token does not belong in a script
+    that goes up to GitHub.
+    """
+    import urllib.request
+
+    env = _read_env()
+    token = env.get("DISCORD_TOKEN")
+    if not token:
+        return False
+    payload = json.dumps({
+        "content": body,
+        "allowed_mentions": {"parse": []},
+    }).encode()
+    request = urllib.request.Request(
+        f"https://discord.com/api/v10/channels/{CHANGELOG_CHANNEL}/messages",
+        data=payload, method="POST",
+        headers={"Authorization": f"Bot {token}",
+                 "Content-Type": "application/json",
+                 "User-Agent": "changelog/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as resp:
+            return resp.status in (200, 201)
+    except Exception:
+        return False
+
+
+def _read_env() -> dict:
+    env = {}
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(path):
+        return env
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if line and "=" in line and not line.startswith("#"):
+                key, value = line.split("=", 1)
+                env[key] = value.strip().strip('"').strip("'")
+    return env
+
+
+async def publish(scope: str) -> bool:
+    """Put the whole graph in the changelog.
+
+    The room treats the changelog as the bot's brain, and wants to watch it
+    being built - which is the right instinct: a graph you cannot see is a
+    graph you cannot tell is broken. So every rebuild posts the whole thing.
+
+    It is posted as a snapshot, in chunks, because a Discord message is two
+    thousand characters and a graph that grows is not. The chunks are sent
+    oldest-first with a gap, so the channel reads as one document rather
+    than as a burst.
+    """
+    if not enabled(scope):
+        return False
+    text = await dump(scope)
+    if text.startswith("(") or not text.strip():
+        _post_changelog(f"graph {scope}: {text}")
+        return False
+    from proactive import _people_pairs, clean_subject, state_for
+
+    text = clean_subject(text, _people_pairs(state_for(scope)))
+    chunks = []
+    while text:
+        if len(text) <= 1900:
+            chunks.append(text)
+            break
+        cut = text.rfind("", 0, 1900)
+        cut = cut if cut > 400 else 1900
+        chunks.append(text[:cut])
+        text = text[cut:].lstrip("")
+    for i, chunk in enumerate(chunks):
+        head = f"graph {scope} ({i + 1}/{len(chunks)})" if len(chunks) > 1 else ""
+        if not _post_changelog(head + chunk):
+            return False
+        await asyncio.sleep(1.5)
+    print(f"graph: published {scope} to #changelog in {len(chunks)} messages")
+    return True

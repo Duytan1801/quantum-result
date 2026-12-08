@@ -588,6 +588,36 @@ And the harness had the same bug in a smaller way: a test appended after
 its failure could not be seen by `run_all`. That is how a FAIL sat inside a
 green suite. Both tests are called from `main()` now.
 
+### And the changelog is where the bot's brain gets published
+
+The room treats the changelog as the bot's brain, and wants to watch it
+being built — which is the right instinct, because a graph you cannot look
+at is a graph you cannot tell is broken.
+
+So every rebuild publishes the whole graph to `#changelog`: every entity,
+every fact held about it, and the column that is the whole feature —
+
+```
+GRAPH channel:1569657875368902666
+
+entities: 2   facts: 1   still true: 1   superseded: 0
+
+entities:
+  · jade_m8
+
+what is true now:
+  · jade_m8 → statistics exam: jade_m8 wants to take a break from statistics exam
+```
+
+`invalid_at` is when a fact stopped being true, and it is not a deletion:
+the graph keeps it, which is how it answers *what is true now* and *what was
+true then* from the same store. The dump prints both sections, so the split
+is visible rather than implied.
+
+It goes into the changelog rather than into a log file because the room
+asked for it, and it is chunked because a Discord message is two thousand
+characters and a graph that grows is not.
+
 ### The changelog goes in the room, and it says what changed
 
 A push is invisible from the inside. The bot starts answering a kind of
