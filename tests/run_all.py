@@ -43,6 +43,7 @@ QUICK = [
     "test_proactive_record.py",
     "test_room_rules.py",
     "test_graph_memory.py",
+    "test_changelog.py",
     "test_catchup.py",
 ]
 

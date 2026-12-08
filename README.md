@@ -588,6 +588,31 @@ And the harness had the same bug in a smaller way: a test appended after
 its failure could not be seen by `run_all`. That is how a FAIL sat inside a
 green suite. Both tests are called from `main()` now.
 
+### The changelog goes in the room, and it says what changed
+
+A push is invisible from the inside. The bot starts answering a kind of
+question it used to ignore, or stops repeating a story, and nothing in the
+transcript says which deploy it was — so the room infers that the bot
+mysteriously improved, which is a worse thing for it to believe than the
+truth.
+
+`push.py` now posts to **#changelog** after every push, from the bot's own
+token read out of `.env` (nothing is hardcoded, and the script is in the
+repository). What it posts is **the change, not the diff** — a list of files
+is a table of contents for a repository nobody in the room has open:
+
+```
+**503576f** — the bot now answers a follow-up in a thread it is already in:
+31 questions the room asked without calling it by name were never answered,
+and now are. a shout with a drawn-out vowel ("laiinn") counts as its name.
+```
+
+The prose is supplied at the push with `--what`, and falls back to the commit
+subject when it is left out, so a push always says something. A changelog that
+cannot be posted is a warning rather than a failure — the push has already
+happened, and failing it then would leave the repository and the channel
+disagreeing about which is true.
+
 ### And the decider is the capable model, because the cheap one cannot answer
 
 The question was asked directly: is step-5 better than Nemotron for this
