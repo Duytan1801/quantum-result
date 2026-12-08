@@ -588,6 +588,46 @@ And the harness had the same bug in a smaller way: a test appended after
 its failure could not be seen by `run_all`. That is how a FAIL sat inside a
 green suite. Both tests are called from `main()` now.
 
+### Why the room had no unprompted lines for three days
+
+The room was busy on the sixth and the seventh — 81 and 41 human messages —
+and the bot's last unprompted line was the fifth. The gate was passing
+(lookups were still happening), the decision log said `QUIET - nothing worth
+saying`, and the reason was not where it looked.
+
+**The cheap model's QUIET was the verdict.** The moment-decision chain runs
+`(BOLT_MODEL, NVIDIA_MODEL)` — cheap first, as it should — but a `QUIET` from
+*any* model in it returned immediately. So the capable model in this project
+never got to weigh in, and the room's silence was one small model's reading of
+a thirty-message window of `:>>>`. Replayed against the room as it stood on the
+sixth:
+
+```
+nemotron-3.5-bolt-e4b      'QUIET genuinely nothing to connect to'
+```
+
+and the strong model was never asked. The answering path already has the right
+shape — the scanner says quiet and the deciding model still weighs in — and the
+asymmetry here is the same: a wrong QUIET costs the room days, a wrong SPEAK
+costs one line that the motivation floor and the repeat checks both see. So the
+last model's QUIET is final, and an earlier one is an opinion.
+
+**And a sentence of mine was doing damage.** The reads instruction said *"if
+the only thing left to read is something you have already read, say QUIET"* — a
+rule about not reading the same page twice, which was being read as a rule about
+not speaking at all. It now says the opposite: you already know it, so talk about
+it without looking it up again.
+
+| | before | after |
+|---|---|---|
+| the sixth, replayed | QUIET, cheap model only | asked of the strong model |
+| the seventh, replayed | QUIET | **SPEAK follow_up \| jade's lithromantic question** |
+| the reads rule | "say QUIET" if it is already read | "talk about it without looking it up again" |
+
+The seventh coming back to life is the evidence that matters: the room asked a
+real question, the moment decision had nothing to say about it for two days, and
+now it does.
+
 ### The room's memory is a graph now, not a list
 
 Graphiti (getzep/graphiti) is wired in, behind a switch that is on in

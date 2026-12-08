@@ -1425,15 +1425,27 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
         if reads:
             # What she has already read up in this room. The list was kept
             # for exactly this and was never handed over, so she read the
-            # same thing six times in fifteen minutes - clear in the room's
-            # own record, six `proactive_read` rows one after another, all
-            # of them the same subject.
+            # same thing six times in fifteen minutes - clear in the
+            # room's own record, six `proactive_read` rows one after
+            # another, all of them the same subject. It is handed over
+            # now, and it is also checked below, because being told and
+            # doing it anyway is the same failure the register rules had.
+            #
+            # And the instruction must not say QUIET. The first version
+            # did - "if the only thing left to read is something you have
+            # already read, say QUIET" - and the room's own record shows
+            # what that cost: three days of a talking room and an unprompted-
+            # silent bot, because a rule about not reading the same page
+            # twice was being read as a rule about not speaking at all.
+            # Already knowing something is not a reason for silence; it is
+            # a reason to say it without looking it up again.
             ask += (
                 "\nYou have already read these up in this room, so you "
                 "already know them: "
                 + ", ".join(str(r) for r in reads[-READ_MEMORY:])
-                + ". Do not read any of them again. If the only thing left "
-                "to read is something you have already read, say QUIET.\n"
+                + ". Do not look any of them up again - you already know "
+                "them, so talk about them from what you read, or read "
+                "something new, or talk about one of THEM instead.\n"
             )
         if avoid:
             ask += (
@@ -1474,9 +1486,24 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                           f"{MOMENT_MOTIVATION} - keeping quiet")
                     return "", "", ""
                 return kind, target, query
-            # A clean QUIET is an answer too: stop here and do not ask again.
+            # A clean QUIET is an answer too - but not necessarily a final
+            # one. The chain runs cheap model first, and the room's own
+            # record shows what that costs when a cheap opinion is allowed
+            # to be the last word: three days of a talking room and an
+            # unprompted-silent bot, because the small model read a thin
+            # context and said "nothing to connect to". The answering path
+            # already has this shape - the scanner says quiet and the
+            # deciding model still weighs in - and the asymmetry is the
+            # same here: a wrong QUIET costs the room days, a wrong SPEAK
+            # costs one line that the motivation floor and the repeat
+            # checks both see.
+            #
+            # So the last model's QUIET is final. An earlier one is an
+            # opinion, and the next model is asked whether it agrees.
             if text.strip().upper().startswith("QUIET"):
-                return "", "", ""
+                if model == MOMENT_MODELS[-1]:
+                    return "", "", ""
+                continue
         if not repeated:
             break
     return "", "", ""

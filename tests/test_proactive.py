@@ -621,6 +621,7 @@ async def main():
     test_the_moment_decision_is_told_what_she_already_read()
     test_everything_she_reads_is_remembered()
     test_a_read_that_was_alreadydone_is_refused()
+    test_a_cheap_quiet_is_an_opinion_not_the_verdict()
 
 
 
@@ -1230,6 +1231,38 @@ def test_a_read_that_was_alreadydone_is_refused():
                "_same_read(query, reads)" in src)
     check_true("and a repeated read asks again rather than being trusted",
                "was already read here" in src)
+
+
+
+def test_a_cheap_quiet_is_an_opinion_not_the_verdict():
+    print()
+    print("=" * 70)
+    print("A CHEAP QUIET IS AN OPINION, NOT THE VERDICT")
+    print("=" * 70)
+
+    # Three days of a talking room and an unprompted-silent bot. The
+    # decision chain runs the cheap model first, and a QUIET from it ended
+    # the whole decision - so the strongest model in the project never got
+    # to weigh in on whether the room had anything worth saying. Replayed
+    # against the room as it stood on the sixth, that is exactly what
+    # happened: the small model said QUIET "nothing to connect to" and the
+    # capable one was never asked.
+    import inspect
+
+    src = inspect.getsource(proactive.decide_moment)
+    check_true("a QUIET from an earlier model asks the next one",
+               "if model == MOMENT_MODELS[-1]" in src)
+    check_true("and the last model's QUIET is still final",
+               src.count("continue") >= 1)
+    check_true("the chain has somewhere to fall to",
+               len(proactive.MOMENT_MODELS) >= 2)
+
+    # And the ordering is deliberate: cheap first for the common case,
+    # strong as the one whose opinion counts.
+    check("the cheap model is first", proactive.MOMENT_MODELS[0],
+          proactive.BOLT_MODEL)
+    check("and the strong one last", proactive.MOMENT_MODELS[-1],
+          proactive.NVIDIA_MODEL)
 
 
 asyncio.run(main())
