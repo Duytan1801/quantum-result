@@ -896,7 +896,8 @@ def proactive_status():
 
     out.append(f"tick task: {_tick_state()}")
     out.append(f"last tick error: {LAST_TICK_ERROR.get('error') or 'none'}"
-               f"{' at ' + LAST_TICK_ERROR['at'] if LAST_TICK_ERROR.get('at') else ''}")
+               f"{' at ' + LAST_TICK_ERROR['at'] if LAST_TICK_ERROR.get('at') else ''}"
+               f"   last good tick: {LAST_TICK_ERROR.get('ok') or '-'}")
     out.append(f"schedule tick: {_schedule_state()}")
     try:
         from schedule import now_vietnam
@@ -1709,7 +1710,7 @@ async def _pro_active_tick():
     while True:
         try:
             await _tick_once()
-            LAST_TICK_ERROR["error"] = ""
+            LAST_TICK_ERROR["ok"] = time.strftime("%H:%M:%S")
         except Exception as exc:
             # The tick is the quietest part of the bot, so an exception in
             # it has never once announced itself - a room that stops being
