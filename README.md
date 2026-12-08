@@ -680,6 +680,33 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### And a tuple was reaching a word-check every other tick
+
+The errors were finally visible, and the status page said:
+
+```
+last tick error: 1569657875368902666: 'tuple' object has no attribute 'lower'
+```
+
+Every other tick. The repeat check was being handed `("the bot", "the line")`
+pairs — which is what `_said_before` returns — and `_words()` calls
+`.lower()` on a string. So the check died on a pair, and the line fell through
+as a repeat.
+
+The cause was a shape disagreement nobody owned: `repeats()` reads `who` from a
+pair, `_same_remark()` reads a bare string, and the no-caller path produced the
+latter while the real caller produced the former. Both readers were right and
+neither was served by guessing. So `speak_once` now normalises to one shape —
+pairs, with her own lines held separately for the self-check — and `repeats()`
+takes either shape rather than dying on the one it was not thinking of.
+
+And the end-to-end replay, with the real room and the real state:
+
+```
+proactive: said something in channel:1569657875368902666:
+           lob instead of love, classic typo energy
+```
+
 ### And the line writer was echoing the prompt's own examples
 
 Once the tick could be trusted again, the decision log went quiet and finally

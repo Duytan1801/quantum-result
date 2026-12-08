@@ -1996,7 +1996,16 @@ def repeats(text: str, lines, threshold: float = 0.8) -> bool:
     new = _words(text)
     if not new:
         return False
-    said_before = [said for who, said in (lines or ()) if who == "the bot"]
+    # Either shape: (who, said) pairs from the room's record, or her own
+    # lines alone. A caller that guessed wrong used to put a pair where a
+    # string was wanted and the whole check died.
+    said_before = []
+    for item in lines or ():
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            if str(item[0]) == "the bot":
+                said_before.append(str(item[1]))
+        else:
+            said_before.append(str(item))
     for said in said_before[-SAME_REMARK_WINDOW:]:
         old = _words(said)
         if not old:
@@ -2127,9 +2136,22 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # subject again - which is how the rabies answer came back as a new
     # subject eight of its own lines later. The room's record is fall
     # back on when the caller did not read it.
+    # One shape, whatever the caller hands in. `_said_before` gives
+    # (who, said) pairs and the no-caller path gives her own lines alone,
+    # so `said_before` could be either - and the live room showed the cost:
+    # `'tuple' object has no attribute 'lower'`, every other tick, because a
+    # pair reached a word-check that wanted a string. Both readers want a
+    # different thing, so neither is served by guessing.
     if said_before is None:
-        said_before = [said for who, said in lines if who == "the bot"]
-    said_before = list(said_before or [])
+        said_before = [(who, said) for who, said in lines if who == "the bot"]
+    pairs = []
+    for item in said_before or []:
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            pairs.append((str(item[0]), str(item[1])))
+        else:
+            pairs.append(("the bot", str(item)))
+    said_before = pairs
+    hers = [said for who, said in said_before if who == "the bot"]
     # What somebody asked for wins over what the room happens to be
     # saying now. The room asked for English, and the bot answered in
     # English and then went back to Vietnamese on the next line.
@@ -2164,7 +2186,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         ok, why = check_line(text, roster)
         if not ok:
             return why
-        if repeats(text, [("the bot", s) for s in said_before]):
+        if repeats(text, said_before):
             return "it repeats what was already said"
         return ""
 
@@ -2182,7 +2204,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # language, is the same remark. The word check cannot see that, so a
     # model reads the line and the lines before it.
     if not refused:
-        refused = await _same_remark(text, said_before, bot_name=bot_name)
+        refused = await _same_remark(text, hers, bot_name=bot_name)
 
     # A refused line is not thrown away: it is written again, about
     # something else. A filter that can only throw lines away makes the
@@ -2233,7 +2255,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         refused = await _why_not(text)
         if not refused:
             refused = await _same_remark(text,
-                                         list(said_before) + [first_line],
+                                         hers + [first_line],
                                          bot_name=bot_name)
         if refused:
             print(f"proactive: the second line was refused too ({refused})")
