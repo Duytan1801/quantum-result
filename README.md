@@ -680,6 +680,52 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### The score floor was a mute switch, and the log hid it
+
+The room went quiet *again* after the decision fix, and this time the cause
+was mine. The moment decision now carries a score — how strongly the bot wants
+to say a thing, on the paper's five levels — and the floor was set to **4**,
+the paper's "High", because the room had said `U YAPPING ALOT` at 89 unprompted
+lines in a day.
+
+But this room's register is affection and teasing. The model scores a thought
+about `"I lob u"` as a **2** — *"only if there is a long silence and nobody else
+seems to be taking the turn"* — which is a fair description of the room the bot
+sits in. So every gate opened, every decision was scored below the floor, and
+every one was logged as:
+
+```
+QUIET - nothing worth saying
+```
+
+which is indistinguishable from a room with nothing to say. That is how a floor
+I shipped stayed wrong for days with a green test suite and no complaint to
+read. The replay that found it is the one that finally passed the *whole*
+`speak_once` path rather than `decide_moment` alone:
+
+```
+proactive: the moment was scored 2 (dynamics), and the floor is 4 - keeping quiet
+```
+
+Two changes:
+
+**The floor is 3** — the paper's *Neutral*, fine either way. The flood the
+floor was installed to prevent is held back by the checks that actually caught
+it, all of them deterministic and measured: the subject rest, the repeat window
+spanning conversations, and the reads list.
+
+**The log says why.** The decision now returns its score, and a quiet room is
+recorded as `QUIET - the moment was scored 2 (dynamics), and the floor is 3`.
+A refusal with a reason can be argued with; a refusal that looks like an absence
+cannot.
+
+And the replay, end to end:
+
+```
+proactive: said something in channel:1569657875368902666:
+           i still can't get over the lob u typo, that's actually peak
+```
+
 ### Why the room had no unprompted lines for three days
 
 The room was busy on the sixth and the seventh — 81 and 41 human messages —

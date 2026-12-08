@@ -622,6 +622,7 @@ async def main():
     test_everything_she_reads_is_remembered()
     test_a_read_that_was_alreadydone_is_refused()
     test_a_cheap_quiet_is_an_opinion_not_the_verdict()
+    test_the_floor_is_not_a_mute_switch()
 
 
 
@@ -697,7 +698,7 @@ async def test_reads_and_silent_actions():
     gathered: list = []
 
     async def fake_decide_moment(**kwargs):
-        return proactive.SILENT_ACTION, "the firmware story", "firmware"
+        return proactive.SILENT_ACTION, "the firmware story", "firmware", 4, "relevance"
 
     async def fake_write_line(**kwargs):
         written.append(kwargs)
@@ -1279,6 +1280,44 @@ def test_a_cheap_quiet_is_an_opinion_not_the_verdict():
     # It cannot be the decider, and it is not.
     check_true("the decision is not a reasoning model",
                "step" not in str(proactive.MOMENT_MODELS[0]).lower())
+
+
+
+def test_the_floor_is_not_a_mute_switch():
+    print()
+    print("=" * 70)
+    print("THE FLOOR IS NOT A MUTE SWITCH")
+    print("=" * 70)
+
+    # The score floor was 4 - the paper's "High" - because the room had said
+    # "U YAPPING ALOT" at 89 unprompted lines in a day. The room then went
+    # silent for days, because its register is affection and teasing and the
+    # model scores a thought about "I lob u" as a 2: "only if there is a long
+    # silence and nobody else seems to be taking the turn", which is a fair
+    # description of the room the bot sits in. Every gate open, every
+    # decision refused, and the log recording each one as "nothing worth
+    # saying" so that nobody could see why.
+    check("the floor is the paper's Neutral", proactive.MOMENT_MOTIVATION, 3)
+
+    # And the reason is in the room's own record now, so a quiet room is
+    # never invisible again.
+    import inspect
+
+    src = inspect.getsource(proactive.speak_once)
+    check_true("the decision log says what the moment was scored",
+               "was scored {score}" in src)
+    check_true("and what the floor is", "the floor is" in src)
+    check_true("and a decision that arrives with no score is still quiet",
+               "nothing worth saying" in src)
+
+    # The score rides with the decision rather than being thrown away at the
+    # door, which is what made it unloggable before.
+    import inspect as _i
+
+    sig = _i.signature(proactive.decide_moment)
+    check_true("the decision returns its score",
+               sig.return_annotation is not None
+               and "score" in str(sig.return_annotation))
 
 
 asyncio.run(main())

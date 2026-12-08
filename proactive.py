@@ -1018,7 +1018,24 @@ The last part is what will be searched for before the line is written. Put a sho
 # floor for a bot that has already been told it talks too much, so that
 # is the default - and it is a setting, because a room that wants a
 # quieter bot or a chattier one is a different room.
-MOMENT_MOTIVATION = int(os.getenv("MOMENT_MOTIVATION", "4"))
+# This project's problem is the other end - the room said "U YAPPING ALOT"
+# at 89 unprompted lines in a day - and the paper's "High" was the honest
+# floor for a bot that had already been told it talks too much. So it was 4.
+#
+# And it was wrong. The room went quiet after that, because its register is
+# affection and teasing, and the model scores a thought about "I lob u" as a
+# 2 - "only if there is a long silence and nobody else seems to be taking the
+# turn", which is a fair description of the room the bot sits in. Days of
+# silence with every gate open and every decision refused, and the decision
+# log recording each one as "nothing worth saying" so that nobody could see
+# why.
+#
+# So the floor is 3 - the paper's "Neutral", fine either way - and the flood
+# is held back by the checks that actually caught it, all of which are
+# deterministic and measured: the subject rest, the repeat window across
+# conversations, and the reads list. A floor that silently wins every
+# argument is not a floor, it is a mute switch.
+MOMENT_MOTIVATION = int(os.getenv("MOMENT_MOTIVATION", "3"))
 
 # Which of the eight motivations the model may name, so a score arrives
 # with a reason and not on its own.
@@ -1393,7 +1410,7 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                         lines, now: float, news=None,
                         idle_minutes=None, subjects=(), avoid: str = "",
                         reads=(),
-                        stamps=()) -> tuple[str, str, str]:
+                        stamps=()) -> tuple[str, str, str, int, str]:
     """Does the bot have something it wants to say?
 
     The small model reads the room and answers with one of the three
@@ -1502,8 +1519,8 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                     print(f"proactive: the moment was scored {score} "
                           f"({why or 'no reason given'}), and the floor is "
                           f"{MOMENT_MOTIVATION} - keeping quiet")
-                    return "", "", ""
-                return kind, target, query
+                    return "", "", "", score, why, 0, ""
+                return kind, target, query, score, why
             # The first model that answers decides. A clean QUIET is an
             # answer, not a failure, and it ends the decision - which is
             # what the order is for now: the capable model is first, so the
@@ -1518,10 +1535,10 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
             # as one is how the room ended up with whichever model happened
             # to emit something parseable.
             if text.strip().upper().startswith("QUIET"):
-                return "", "", ""
+                return "", "", "", 0, ""
         if not repeated:
             break
-    return "", "", ""
+    return "", "", "", 0, ""
 
 
 def _balanced(lines, humans: int = 8, own: int = 2):
@@ -2028,7 +2045,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
             _changed(state, "people")
     idle_minutes = ((now - state.last_human) / 60) if state.last_human else None
 
-    kind, target, query = await decide_moment(
+    kind, target, query, score, why_name = await decide_moment(
         bot_name=bot_name,
         people=people,
         channel_name=channel_name or f"channel {channel_id}",
@@ -2042,8 +2059,16 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         reads=state.reads,
     )
     if not kind:
-        print(f"proactive: staying quiet in {channel_id} - nothing worth saying")
-        note_decision(channel_id, "QUIET - nothing worth saying", now)
+        # Why it is quiet, in the room's own record. The first version of
+        # the scored decision logged every refusal as "nothing worth
+        # saying", and a room that went silent for days could not be told
+        # apart from a room with nothing to say - which is how the
+        # motivation floor stayed wrong for as long as it did.
+        why = (f"the moment was scored {score} "
+               f"({why_name or 'no reason given'}), and the floor is "
+               f"{MOMENT_MOTIVATION}" if score else "nothing worth saying")
+        print(f"proactive: staying quiet in {channel_id} - {why}")
+        note_decision(channel_id, f"QUIET - {why}", now)
         await save_state(channel_id)
         return ""
 
@@ -2161,7 +2186,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     if refused:
         print(f"proactive: the line {text!r} was refused ({refused}) - "
               f"looking for something else in {channel_id}")
-        kind2, target2, query2 = await decide_moment(
+        kind2, target2, query2, _score2, _why2 = await decide_moment(
             bot_name=bot_name,
             people=people,
             channel_name=channel_name or f"channel {channel_id}",

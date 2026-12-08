@@ -451,61 +451,99 @@ def status() -> dict:
 
 
 async def dump(scope: str) -> str:
-    """The whole graph for this room, as text a person can read.
+    """The whole graph for this room, as something a person reads.
 
-    The room asked to be able to measure it, and a graph that cannot be
-    looked at cannot be measured. So this is the graph itself: every entity,
-    every fact held about it, and - the part that matters - which of those
-    facts is still true and which has been superseded. That second column is
-    the whole feature, and it is the thing a flat table hides.
+    Jade asked to see what is in the bot's brain. The first version was a
+    developer's dump - `node -> node: fact`, four counts, an id in every
+    line - and the second named two people's relationship as
+    "connected by", which is how a database reads, not how a person reads.
 
-    `invalid_at` is when a fact stopped being true. It is not a deletion:
-    the graph keeps it, which is how it can answer "what was true then"
-    alongside "what is true now".
+    So it is this:
+
+      - one line per fact, and the line is the sentence. The graph's job is
+        to hold the fact; a reader does not need the join spelled out.
+      - grouped under the person the fact is about, with the room's word for
+        them - `em`, `anh` - because a handle in a sentence the bot says is
+        the exact defect `handle_problem` refuses.
+      - "right now" and "used to be true" as the two sections, since that
+        split is the whole feature and it should be the first thing anybody
+        sees.
+      - a shape at the end, in a code block so it stays lined up in a chat
+        window, for whoever reads a diagram faster than a list.
     """
     built = await graph()
     if built is None:
-        return "(the graph is not up)"
+        return "the graph is not up"
     group = _group(scope)
     driver = built.driver
     try:
         nodes = await driver.entity_node_ops.get_by_group_ids(driver, [group])
         edges = await driver.entity_edge_ops.get_by_group_ids(driver, [group])
     except Exception as exc:
-        return f"(could not read the graph: {str(exc)[:120]})"
+        return f"could not read the graph ({str(exc)[:100]})"
+
+    from proactive import _people_pairs, clean_subject, state_for
+
+    people = _people_pairs(state_for(scope))
+    pairs = {name.lower(): term for name, term in people}
+
+    def say(name: str) -> str:
+        """A name the way the room writes it."""
+        plain = str(name or "").strip()
+        return pairs.get(plain.lower(), plain)
 
     by_uuid = {n.uuid: n.name for n in nodes or []}
     live = [e for e in edges or [] if getattr(e, "invalid_at", None) is None]
     dead = [e for e in edges or [] if getattr(e, "invalid_at", None) is not None]
+    live.sort(key=lambda e: str(e.valid_at or ""))
+    dead.sort(key=lambda e: str(e.valid_at or ""))
 
-    lines = [
-        f"GRAPH {scope}",
-        "",
-        f"entities: {len(nodes or [])}   facts: {len(edges or [])}   "
-        f"still true: {len(live)}   superseded: {len(dead)}",
-        "",
-        "entities:",
-    ]
-    for node in nodes or []:
-        summary = (getattr(node, "summary", "") or "").strip()
-        lines.append(f"  · {node.name}"
-                     + (f" — {summary[:70]}" if summary else ""))
-    lines.append("")
-    lines.append("what is true now:")
-    for edge in sorted(live, key=lambda e: str(e.valid_at or "")):
-        a = by_uuid.get(edge.source_node_uuid, "?")
-        b = by_uuid.get(edge.target_node_uuid, "?")
-        lines.append(f"  · {a} → {b}: {edge.fact}")
+    lines = ["WHAT I KNOW ABOUT THIS ROOM", ""]
+
+    if live:
+        groups = {}
+        for edge in live:
+            who = say(by_uuid.get(edge.source_node_uuid, "?"))
+            fact = clean_subject(str(getattr(edge, "fact", "") or ""), people)
+            groups.setdefault(who, []).append((fact, by_uuid.get(
+                edge.target_node_uuid, "?")))
+        for who, facts in groups.items():
+            lines.append(who)
+            for fact, about in facts:
+                other = say(about)
+                if other and other.lower() not in fact.lower():
+                    lines.append(f"  · {fact} ({other})")
+                else:
+                    lines.append(f"  · {fact}")
+            lines.append("")
+    else:
+        lines.append("nothing yet")
+        lines.append("")
+
+    lines.append(f"right now: {len(live)} thing"
+                 f"{'s' if len(live) != 1 else ''} I still believe")
+    lines.append(f"used to be true: {len(dead)} thing"
+                 f"{'s' if len(dead) != 1 else ''} I have changed my mind about")
     if dead:
         lines.append("")
-        lines.append("what is no longer true (kept, not deleted):")
-        for edge in sorted(dead, key=lambda e: str(e.valid_at or "")):
-            a = by_uuid.get(edge.source_node_uuid, "?")
-            b = by_uuid.get(edge.target_node_uuid, "?")
-            lines.append(f"  · {a} → {b}: {edge.fact} "
-                         f"[invalidated {str(edge.invalid_at)[:10]}]")
-    if not (nodes or []):
-        lines.append("  (empty)")
+        lines.append("things that used to be true:")
+        for edge in dead:
+            who = say(by_uuid.get(edge.source_node_uuid, "?"))
+            fact = clean_subject(str(getattr(edge, "fact", "") or ""), people)
+            when = str(getattr(edge, "invalid_at", "") or "")[:10]
+            lines.append(f"  · {who}: {fact} — true until {when}")
+
+    if edges:
+        lines.append("")
+        lines.append("the shape of it:")
+        lines.append("```")
+        for edge in edges:
+            a = say(by_uuid.get(edge.source_node_uuid, "?"))
+            b = say(by_uuid.get(edge.target_node_uuid, "?"))
+            fact = clean_subject(str(getattr(edge, "fact", "") or ""), people)
+            mark = "  (changed)" if edge.invalid_at is not None else ""
+            lines.append(f"  {a} -- {fact} -- {b}{mark}")
+        lines.append("```")
     return chr(10).join(lines)
 
 

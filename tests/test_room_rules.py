@@ -753,8 +753,8 @@ async def test_the_line_is_written_again_when_it_is_the_same_remark():
     async def fake_decide(**kwargs):
         decided.append(kwargs)
         if len(decided) == 1:
-            return "join", "text learning", ""
-        return "join", "the deadline for the project", ""
+            return "join", "text learning", "", 4, "relevance"
+        return "join", "the deadline for the project", "", 4, "relevance"
 
     async def fake_write(**kwargs):
         written.append(kwargs)
