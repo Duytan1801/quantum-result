@@ -895,6 +895,8 @@ def proactive_status():
         out.append(f"quiet hours check failed: {exc}")
 
     out.append(f"tick task: {_tick_state()}")
+    out.append(f"last tick error: {LAST_TICK_ERROR.get('error') or 'none'}"
+               f"{' at ' + LAST_TICK_ERROR['at'] if LAST_TICK_ERROR.get('at') else ''}")
     out.append(f"schedule tick: {_schedule_state()}")
     try:
         from schedule import now_vietnam
@@ -1688,6 +1690,12 @@ async def _reembed_if_needed(model: str):
 # from the outside and obvious from here.
 
 
+# The last error the tick had, and when. The tick fails silently by nature -
+# it is the part of the bot that usually does nothing - so a bot that stopped
+# speaking is indistinguishable from a bot with nothing to say.
+LAST_TICK_ERROR: dict = {"error": "", "at": ""}
+
+
 async def _pro_active_tick():
     """Run while the bot is up, looking for moments to speak.
 
@@ -1701,8 +1709,18 @@ async def _pro_active_tick():
     while True:
         try:
             await _tick_once()
+            LAST_TICK_ERROR["error"] = ""
         except Exception as exc:
+            # The tick is the quietest part of the bot, so an exception in
+            # it has never once announced itself - a room that stops being
+            # spoken to looks exactly like a room with nothing to say in it.
+            # So the last error is kept, and it is on the status page.
+            import traceback
+
+            LAST_TICK_ERROR["error"] = f"{exc}"[:300]
+            LAST_TICK_ERROR["at"] = time.strftime("%H:%M:%S")
             print(f"proactive tick error: {exc}")
+            traceback.print_exc()
         try:
             await asyncio.sleep(PROACTIVE_TICK_SECONDS)
         except asyncio.CancelledError:
