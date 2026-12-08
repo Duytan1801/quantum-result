@@ -680,6 +680,34 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### And the line writer was echoing the prompt's own examples
+
+Once the tick could be trusted again, the decision log went quiet and finally
+said what it had been doing all along:
+
+```
+dropped - 'okay but who is paying for all those servers lol'
+          was refused (it is one of the example lines, word for word)
+```
+
+The bot was writing lines and losing them to the example check. Four English
+examples, all of them complete sentences with the same shape, and the
+"this is the tone, not the words to reuse" framing was a request the model did
+not keep — exactly the failure the register rules had.
+
+Anthropic's guidance on this is the same thing from the other side: a list of
+near-identical shapes is a laundry list, and a model does what a list tells it.
+So the examples are now **fragments** with different shapes, and fewer of them —
+`who is paying for all those servers lol`, `emotional damage aside`, `e you did
+the whole thing in one night?`. A fragment shows the register without being a
+sentence to copy out, and the echoed line is now sayable because the example it
+echoed no longer exists as a whole line.
+
+And the tick's own error handler was swallowing every exception it caught, so a
+room that stopped being spoken to had no error on the page and no decision in
+the log. Both of those are now recorded where a person can see them, along with
+the last good tick.
+
 ### And nothing had a timeout, so the tick could hang for forty minutes
 
 The decision log was honest, the tick reported no error, and the bot still

@@ -712,12 +712,27 @@ def _streamer_note() -> str:
 # will sometimes continue it with one of the examples instead of with
 # its own words - and a bot that says the same three sentences on
 # rotation is worse than one that says nothing.
+# The register, in a few shapes - not lines to reuse.
+#
+# The first four English examples were all complete sentences with an
+# exclamation at the end, and the room's own log shows what that cost:
+# the line writer produced `okay but who is paying for all those servers lol`
+# verbatim, twice, and `check_line` refused it each time - correct, and a
+# room that gets no line because its bot echoed an example is the same as a
+# room that gets no line at all.
+#
+# Anthropic's context-engineering guidance is the same thing from the other
+# direction: examples are the picture worth a thousand words, but a list of
+# near-identical shapes is a laundry list, and the model does what a list
+# tells it. So these are now fragments with different shapes - a question, a
+# half-sentence, a word on its own - and fewer of them. A fragment shows the
+# register without being a sentence to copy out.
 PROACTIVE_EXAMPLES = {
     "English": [
-        "wait, they actually shipped that? that's wild",
-        "okay but who is paying for all those servers lol",
-        "emotional damage aside, that is kinda impressive",
-        "e you're telling me you did the whole thing in one night?",
+        "who is paying for all those servers lol",
+        "emotional damage aside",
+        "e you did the whole thing in one night?",
+        "cái đó nghe như bịa á",
     ],
     "Vietnamese": [
         "cái này nghe như bịa á, có ai thấy nguồn chưa",
