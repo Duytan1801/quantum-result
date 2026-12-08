@@ -1819,10 +1819,24 @@ def check_line(text: str, roster=None) -> tuple[bool, str]:
     # instead of with its own words, and a bot that says the same three
     # sentences on rotation is worse than one that says nothing.
     #
-    # It is not only the example word for word. A model asked for a line
-    # about a thing will often reach for an example and swap the subject
-    # out - which is the same sentence with a new noun in it, and reads
-    # exactly as canned as the original.
+    # Only the word-for-word case is checked. There used to be a second
+    # check - "the subject swapped out" - which fired when a line shared 60%
+    # of an example's words, and it measured the words rather than the
+    # subject. It was meant to catch a model reaching for an example and
+    # changing the noun in it. What it actually did was refuse the sentence
+    # shape, because the shared words were the furniture: measured on the
+    # room's own log, a line about AI labs pausing encryption research
+    # shared 5 of 6 words (83%) with "wait, they actually shipped that?
+    # that's wild" - and so did a genuine canned echo of that same example.
+    #
+    # 83% and 83%. A metric that scores the thing it is meant to catch and
+    # the thing it is meant to let through at exactly the same number has no
+    # signal in it, and a check with no signal can only ever refuse a good
+    # line - which is how the room's unprompted lines were being lost after
+    # every gate had already said yes.
+    #
+    # So the overlap check is gone. The word-for-word one stays, because it
+    # is exact and cannot be fooled by shape.
     words = _words(text)
     for example in proactive_examples("") + proactive_examples("English"):
         example_words = _words(example)
@@ -1830,9 +1844,6 @@ def check_line(text: str, roster=None) -> tuple[bool, str]:
             continue
         if words == example_words:
             return False, "it is one of the example lines, word for word"
-        shared = words & example_words
-        if len(shared) / len(example_words) >= 0.6:
-            return False, "it is an example line with the subject swapped out"
 
     problem = register_problem(text)
     if problem:

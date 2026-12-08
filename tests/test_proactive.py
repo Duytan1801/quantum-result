@@ -623,6 +623,7 @@ async def main():
     test_a_read_that_was_alreadydone_is_refused()
     test_a_cheap_quiet_is_an_opinion_not_the_verdict()
     test_the_floor_is_not_a_mute_switch()
+    test_the_example_check_measures_something()
 
 
 
@@ -1318,6 +1319,42 @@ def test_the_floor_is_not_a_mute_switch():
     check_true("the decision returns its score",
                sig.return_annotation is not None
                and "score" in str(sig.return_annotation))
+
+
+
+def test_the_example_check_measures_something():
+    print()
+    print("=" * 70)
+    print("THE EXAMPLE CHECK MEASURES SOMETHING")
+    print("=" * 70)
+
+    # There used to be a second example check - "the subject swapped out" -
+    # which refused a line sharing 60% of an example's words. Measured on
+    # the room's own log it scored 83% for a line the bot wanted to say
+    # ("ai labs pausing encryption research") and 83% for a genuine canned
+    # echo of the same example. A metric that scores the thing it catches
+    # and the thing it lets through at the same number has no signal in it.
+    from prompts import proactive_examples
+
+    ex = "wait, they actually shipped that? That's wild"
+    example = next((e for e in proactive_examples("English")
+                    if "shipped" in e.lower()), ex)
+    ew = proactive._words(example)
+
+    real = "wait they actually told ai labs to pause encryption research? That's wild"
+    canned = example.replace("shipped", "released")
+    a = len(proactive._words(real) & ew) / len(ew)
+    b = len(proactive._words(canned) & ew) / len(ew)
+    print(f"   a real line scores {a:.0%}, a canned echo scores {b:.0%}")
+    check_true("and they are too close to tell apart", abs(a - b) < 0.05)
+
+    # So the overlap check is gone, and the word-for-word one stays.
+    ok, _ = proactive.check_line(real, [])
+    check_true("the real line is said", ok)
+    ok2, why = proactive.check_line(example, [])
+    check_true("an example echoed back still is not", not ok2)
+    check_true("and it is refused for the right reason",
+               "word for word" in why)
 
 
 asyncio.run(main())

@@ -680,6 +680,40 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### And the last gate was measuring something with no signal in it
+
+The tick was working, the gate was open, and the decision log — once it was
+made honest — said:
+
+```
+dropped - "wait they actually told ai labs to pause encryption research?
+          that's wild" was refused (it is an example line with the subject
+          swapped out), and there was nothing else
+```
+
+The bot was writing lines and losing them all to `check_line`. The example
+check meant to catch a model reaching for a prompt example and swapping the
+noun compared *every word*, so what it actually matched was the sentence's
+furniture. Measured:
+
+| line | shares with `"wait, they actually shipped that? that's wild"` |
+|---|---|
+| *"ai labs pausing encryption research"* — a real line | **83%** |
+| *"wait, they actually released that?"* — a canned echo | **83%** |
+
+83% and 83%. A metric that scores the thing it is meant to catch and the thing
+it is meant to let through at exactly the same number has no signal in it, and
+a check with no signal can only ever refuse a good line. The bot could only
+ever write sentences whose shape no example had ever used.
+
+The word-for-word check stays, because it is exact and cannot be fooled by
+shape. The overlap check is gone.
+
+And the tick's own errors are on the status page now. The tick is the part of
+the bot that usually does nothing, so a failure in it has never announced
+itself — a room that stopped being spoken to looks exactly like a room with
+nothing to say in it, which is how this whole chain of causes stayed buried.
+
 ### The score floor was a mute switch, and the log hid it
 
 The room went quiet *again* after the decision fix, and this time the cause
