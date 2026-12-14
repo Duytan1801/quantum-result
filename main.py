@@ -1553,40 +1553,52 @@ class ProactiveToggle(discord.ui.View):
 async def model_cmd(ctx, choice: str = ""):
     """Choose which model answers in this room.
 
-    Usage: !model [super|minimax|groq|bolt|auto]
+    The choices come from the live endpoint, not from a list in the source:
+    NVIDIA serves thirty-three models and the useful ones change. Any short
+    name (`kimi`, `glm`, `ultra`) or a full model id works, as do the old
+    slugs (`super`, `bolt`, `step5`).
     """
-    from config import MODEL_CHOICES, MODEL_LABELS, chain_with_model
+    import models as registry
 
     channel_id = str(ctx.channel.id)
-    choice = (choice or "").strip().lower()
+    choice = (choice or "").strip()
 
-    if choice in ("", "list", "?"):
+    if choice in ("", "list", "?", "refresh"):
+        if choice == "refresh":
+            await asyncio.to_thread(registry.available, True)
         current = await _room_model(channel_id)
-        lines = ["Which model should answer in this room?"]
-        for slug, label in MODEL_LABELS.items():
-            mark = " <- in use" if current == MODEL_CHOICES.get(slug) else ""
-            lines.append(f"`!model {slug}` - {label}{mark}")
+        lines = ["Which model should answer in this room? "
+                 "`!model <number>` - the list is the live catalogue."]
+        for number, model_id in enumerate(registry.available(), 1):
+            mark = " <- in use" if current == model_id else ""
+            lines.append(f"`!model {number}` - "
+                         f"{registry.describe(model_id)}{mark}")
         lines.append("`!model auto` - the default chain, strongest first")
-        await ctx.send("\n".join(lines))
+        body = "\n".join(lines)
+        if len(body) > 1900:
+            body = body[:1890] + "…"
+        await ctx.send(body)
         return
 
-    if choice in ("auto", "default", "off"):
+    if choice.lower() in ("auto", "default", "off"):
         await db_clear_room_model(channel_id)
         ROOM_MODELS[channel_id] = (time.time(), "")
+        from config import chain_with_model
+
         names = ", ".join(name for name, _client, _model in chain_with_model(""))
         await ctx.send(f"Back to the default chain for this room: {names}.")
         return
 
-    model_id = MODEL_CHOICES.get(choice)
+    model_id = await asyncio.to_thread(registry.resolve, choice)
     if not model_id:
-        options = ", ".join(sorted(set(MODEL_CHOICES.keys())))
-        await ctx.send(f"I do not know that model. Try one of: {options}, auto.")
+        await ctx.send("I do not know that model. "
+                       "`!model list` shows the live ones by number.")
         return
 
     await db_set_room_model(channel_id, model_id)
     ROOM_MODELS[channel_id] = (time.time(), model_id)
     await ctx.send(f"Answers in this room now come from `{model_id}`. "
-                   "The others stay behind it as fallbacks.")
+                   "The rest of the chain stays behind it as fallbacks.")
 
 
 @bot.command(name="test_piston")

@@ -481,6 +481,16 @@ def provider_for_model(model_id: str):
         return ("NVIDIA", nvidia_client, STEP5_MODEL)
     if model_id == GROQ_MODEL and groq_client is not None:
         return ("Groq", groq_client, GROQ_MODEL)
+    # Anything else the room chose from the live catalogue is served from
+    # the same NVIDIA endpoint. The old function only knew six models, so
+    # a `!model kimi` would have been stored but never actually used.
+    try:
+        import models as registry
+
+        if model_id in registry.available():
+            return ("NVIDIA", nvidia_client, model_id)
+    except Exception:
+        pass
     return None
 
 

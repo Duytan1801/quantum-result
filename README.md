@@ -680,6 +680,30 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### Models are chosen by number, from what is live
+
+`!model` used to know seven names written into `config.py`. NVIDIA's
+endpoint now serves thirty-three models and the useful set changes, so a room
+could not choose `kimi-k3.1-pro` or `glm-5.3-flash` without a code change.
+
+`models.py` is the registry now. It reads `/v1/models`, drops embedders and
+guards and detectors, caches the list for three minutes, and falls back to
+the old static names when the catalogue is down. `!model list` shows the
+live chat models **numbered**, and `!model 1` through `!model 17` pick from
+that list. Names still work (`super`, `bolt`, `kimi`, `glm`, `ultra`), as do
+full ids, but the number is what the room asked for — no names to remember
+or typo.
+
+`provider_for_model()` used to return None for anything outside six known
+ids, so a chosen model could be *stored* but never actually lead the chain.
+Any model in the live catalogue now gets a NVIDIA chain entry.
+
+```
+!model 1  -> nvidia/nemotron-3.5-super-vl-120b-a12b -> chain [super, minimax]
+!model 4  -> stepfun-ai/step-5-preview               -> chain [step5, super]
+!model 99 -> (refused, points at !model list)
+```
+
 ### Two real bugs, and one idea measured and left out
 
 The room's questions on the fourteenth got no answers. Two causes, both

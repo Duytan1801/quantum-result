@@ -140,7 +140,7 @@ async def run_tests():
         ctx = FakeCtx()
         await callback(ctx, "")
         check_true("it lists the choices",
-                   "minimax" in ctx.sent[0] and "auto" in ctx.sent[0])
+                   "!model 1" in ctx.sent[0] and "auto" in ctx.sent[0])
 
         # Choosing one stores the model id for this room.
         ctx = FakeCtx()
@@ -173,8 +173,8 @@ async def run_tests():
         await callback(ctx, "gpt5")
         check_true("an unknown model is refused",
                    "do not know that model" in ctx.sent[0])
-        check_true("the refusal lists the real ones",
-                   "minimax" in ctx.sent[0])
+        check_true("the refusal points at the numbered list",
+                   "!model list" in ctx.sent[0])
     finally:
         (main_module.db_set_room_model, main_module.db_get_room_model,
          main_module.db_clear_room_model) = old
