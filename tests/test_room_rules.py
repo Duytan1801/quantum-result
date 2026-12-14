@@ -1094,12 +1094,46 @@ def test_a_kinship_term_settles_who_the_message_is_for():
                                    ("lain", "lain2"), jade, damian)[0])
 
 
+
+def test_a_reaction_is_not_a_turn_for_the_bot():
+    print()
+    print("=" * 70)
+    print("A REACTION IS NOT A TURN FOR THE BOT")
+    print("=" * 70)
+
+    # Stage 1 of the algorithm. A consultant waits for a question; a
+    # daughter does not answer `:>` as if she had been asked something.
+    # The typed detector scored `yes` at P=0.81 and the bot answered a room
+    # where nobody had asked it anything.
+    import algorithm
+
+    for text in ("yes", "no", "ok", "lol", "=)))", ":>", "😭", "vâng",
+                 "dạ", "ừ", "nice", "same", "agreed"):
+        check_true(f"{text!r} is a reaction", algorithm.is_reaction(text))
+    for text in ("What is markov inequality", "cho lain vào thì sao",
+                 "can you check on the plots?", "how can jade is so so cute",
+                 "what happened to the bank and the KHR?", "=))))???"):
+        check_true(f"{text!r} is not", not algorithm.is_reaction(text))
+
+    # And it is wired into the answering path before the scanner.
+    import inspect
+
+    import presence
+
+    src = inspect.getsource(presence.decide)
+    check_true("the gate runs before the model sees the message",
+               "algorithm.is_reaction(text)" in src
+               and src.index("algorithm.is_reaction") < src.index(
+                   "cached = await classify_reply"))
+
+
 async def run_tests():
     await test_the_state_survives_a_restart()
     await test_there_is_no_cap_on_how_often_it_speaks()
     await test_the_wait_grows_when_nobody_answers()
     await test_the_room_can_stop_the_bot()
     await test_the_room_can_ask_for_a_language()
+    test_a_reaction_is_not_a_turn_for_the_bot()
     await test_a_follow_up_in_a_thread_the_bot_is_in()
     await test_the_kinship_terms_are_checked()
     await test_the_room_is_read_before_the_web()

@@ -680,6 +680,57 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### Stage 1 of the algorithm: a reaction is not a turn
+
+The flowchart the room drew starts with *"Is it for Lain?"* — and the bot
+had no **no** branch. Every message that was not a mention, a reply, a name
+or a follow-up went straight to the model, so a bare `yes` or `=)))` could
+be answered as if somebody had asked for advice. A consultant waits for a
+question; a daughter does not answer `:>` as though she had been addressed.
+
+`algorithm.py` is the flowchart in code now, with named stages:
+
+```
+message -> (1) for Lain? -- no -> quiet, update state
+                 |
+            (2) addressed or a thread?
+                 |
+            (3) brief or thorough? -> aside | question | deep
+                 |
+            (4) trigger or task?
+                 |
+            (5) topic new but connected? -> ask a question
+                 |
+            (6) final call -> speak | wait | quiet -> update state
+```
+
+Stage 1 runs in `presence.decide()` before the scanner. It is deliberately
+narrow — only a face, a bare emoji, or a message made entirely of
+acknowledgements (`yes`, `ok`, `lol`, `vâng`, `dạ`, `ừ`) — because a rule
+that swallowed real questions would be worse than one that let a `yes`
+through. A `?` or any other word sends it to the scanner.
+
+The daughter register is not a stage: it is how *every* stage is written.
+
+### Kaggle: the token was the problem, not the code
+
+For a week the bot reported `authenticated: True` but `kernels_allowed:
+False` — every kernel endpoint answered 401 while datasets worked. Probing
+each endpoint separately confirmed it:
+
+```
+datasets:     OK (11)
+kernels_list: FAILED 401
+quota_view:   FAILED 401
+```
+
+A new token was supplied and put in `.env` (never in source, never pushed —
+`.gitignore` and `push.py` both exclude it). All three checks now pass and
+`kaggle_status()` reports `kernels_allowed: True`. **Render still has the old
+token** because `KAGGLE_API_TOKEN` is `sync: false` in `render.yaml`, so its
+value lives in the dashboard and cannot be changed from here. The one manual
+step is to set `KAGGLE_API_TOKEN` to the new value in Render → Environment.
+
 ### Models are chosen by number, from what is live
 
 `!model` used to know seven names written into `config.py`. NVIDIA's

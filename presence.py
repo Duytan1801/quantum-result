@@ -855,6 +855,20 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
                             f"to the bot",
                             shape="aside")
 
+    # Stage 1 of the algorithm: a message that is only a reaction is an
+    # answer to somebody else, not a turn for the bot. It never reaches the
+    # scanner - a consultant does not reply to `yes` as if it had been
+    # asked a question, and a bot that does reads like it is answering
+    # voices in its head.
+    try:
+        import algorithm
+
+        if algorithm.is_reaction(text):
+            return Decision(False, "a reaction, not a turn for the bot",
+                            shape="aside")
+    except Exception:
+        pass
+
     # Nothing structural. Let the model read the room.
     hits = names_in(text, bot_names)
     name_note = _name_note(hits, collisions)
