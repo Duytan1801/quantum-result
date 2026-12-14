@@ -519,7 +519,14 @@ def scanner_models() -> tuple[str, ...]:
     """
     from config import BOLT_MODEL, NVIDIA_MODEL
 
-    return (BOLT_MODEL, NVIDIA_MODEL)
+    # The cheap one first was the theory. The live room of the fourteenth
+    # showed the cost: NVIDIA's endpoint answers every call to Bolt with
+    # HTTP 400 - "Function id ... DEGRADED function cannot be invoked" -
+    # so each message paid for a failed call before falling through. The
+    # scanner is one short call either way, and Super is the model that
+    # actually answers, so it goes first and Bolt is the fallback for a
+    # failure rather than the first thing tried.
+    return (NVIDIA_MODEL, BOLT_MODEL)
 
 
 def _rate_limited(exc: Exception) -> bool:

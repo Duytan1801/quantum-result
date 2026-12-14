@@ -473,6 +473,42 @@ def test_the_prompt_has_a_ceiling():
                f"({share:.0%})", share <= 0.20)
 
 
+
+def test_a_tool_call_written_as_text_is_not_an_answer():
+    print()
+    print("=" * 70)
+    print("A TOOL CALL WRITTEN AS TEXT IS NOT AN ANSWER")
+    print("=" * 70)
+
+    from agent import text_tool_call
+
+    # The room asked "Khế ước xã hội tiếng anh là gì" and got nothing.
+    # Step-5 accepted the tool contract and then wrote the call out as
+    # prose, which the stream reported as the final answer - and the guard
+    # stripped, leaving no reply at all. Super, next in the chain, answered
+    # the same question in one line.
+    check_true("a written tool call is detected",
+               text_tool_call("<tool_call>\n<function=web_search>\n"
+                              "<function=query>social contract"
+                              "\n</function>\n</function>"))
+    check_true("and so is a JSON one",
+               text_tool_call('{"tool_calls": [{"function": '
+                              '{"name": "web_search"}}]}'))
+    check_true("a real answer is not",
+               not text_tool_call("Khế ước xã hội tiếng Anh là social contract."))
+    check_true("nor a preamble",
+               not text_tool_call("I looked up the answer for you."))
+
+    import inspect
+
+    from agent import run_agent_loop
+
+    src = inspect.getsource(run_agent_loop)
+    check_true("and it makes the next model answer, not silence",
+               "wrote a tool call as text" in src
+               and "step_chain = [e for e in step_chain" in src)
+
+
 asyncio.run(run_tests())
 test_the_prompt_has_a_ceiling()
 

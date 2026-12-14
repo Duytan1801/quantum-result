@@ -98,11 +98,16 @@ from config import BOLT_MODEL, MINIMAX_MODEL, NVIDIA_MODEL  # noqa: E402
 
 check("the answer chain starts with Nemotron",
       provider_chain()[0][2], NVIDIA_MODEL)
-check("the scanner is Bolt", presence.scanner_models()[0], BOLT_MODEL)
-check("the scanner falls back to Nemotron",
-      presence.scanner_models(), (BOLT_MODEL, NVIDIA_MODEL))
-check_true("the scanner does not scan with the answering model first",
-           presence.scanner_models()[0] != provider_chain()[0][2])
+# Bolt used to be first until NVIDIA's endpoint marked it DEGRADED - it
+# answered every scan with HTTP 400 and the room paid for a failed call on
+# every message before falling through. The capable model scans first now,
+# and Bolt is the fallback.
+check("the scanner is the model that actually answers",
+      presence.scanner_models()[0], NVIDIA_MODEL)
+check("and Bolt is the fallback",
+      presence.scanner_models(), (NVIDIA_MODEL, BOLT_MODEL))
+check_true("Bolt is still there for when Super is down",
+           BOLT_MODEL in presence.scanner_models())
 check_true("the scanner does not fall back to Groq",
            "groq" not in " ".join(presence.scanner_models()).lower())
 check_true("Laguna is gone from the chain",

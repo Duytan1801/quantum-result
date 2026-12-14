@@ -739,6 +739,28 @@ def _asks_for_a_recall(message: str) -> bool:
 SILENCE_MARKERS = ("NO_REPLY", "NO REPLY", "[NO_REPLY]", "SILENT")
 
 
+TEXT_TOOL_CALL = re.compile(
+    r"<\s*tool_call|<\s*function\s*=|\{\s*\"tool_calls\"\s*:",
+    re.IGNORECASE,
+)
+
+
+def text_tool_call(text: str) -> bool:
+    """Did the model write a tool call as prose rather than call the tool?
+
+    Some models - step-5 in this room - accept the `tools` contract and then
+    emit `<tool_call><function=web_search>...` as ordinary text. The stream
+    has no `tool_calls`, so the loop takes it for the final answer, and the
+    room sees nothing: a tool call printed as text is not an answer and the
+    guard strips it. The live room of the fourteenth showed it - a direct
+    question ("Khế ước xã hội tiếng anh là gì") got no reply at all, while
+    the model behind it in the chain answered in one line.
+
+    This detects that shape so the step can be retried on the next model.
+    """
+    return bool(TEXT_TOOL_CALL.search(text or ""))
+
+
 def is_silence(text: str) -> bool:
     """Did the model decide that this message was not for it?
 
@@ -1353,6 +1375,21 @@ async def run_agent_loop(messages, user_id=None, channel=None, max_steps=MAX_AGE
             # final answer but preserve it for the model's own context.
             step_content = ""
         else:
+            # No real tool calls: this is meant to be the answer - unless it
+            # is a tool call written out as text, which some models do. That
+            # is a failure of the model, not an answer, and the room found
+            # out the hard way: the question got no reply at all. Drop this
+            # model for the rest of the turn and let the next one in the
+            # chain answer.
+            if text_tool_call(step_content):
+                logger.warning(
+                    f"{used_model} wrote a tool call as text - trying the "
+                    f"next model")
+                step_chain = [e for e in step_chain if e[2] != used_model]
+                step_content = ""
+                tool_rounds = 0
+                retrying = True
+                continue
             # No tool calls: this is the real answer. Discard any preamble
             # collected during earlier tool-calling steps.
             tool_rounds = 0

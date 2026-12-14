@@ -680,6 +680,33 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### Two real bugs, and one idea measured and left out
+
+The room's questions on the fourteenth got no answers. Two causes, both
+verified against the live endpoints:
+
+**The scanner model was DEGRADED.** Every scan to `nemotron-3.5-bolt-e4b`
+came back HTTP 400 — *"Function id ... DEGRADED function cannot be invoked"* —
+so each message paid for a failed call before falling through. Super-VL is now
+first in the scanner chain and Bolt is the fallback.
+
+**Step-5 wrote tool calls as prose.** Asked *"Khế ước xã hội tiếng anh là gì"*,
+it accepted the `tools` contract and then answered with
+`<tool_call><function=web_search>...` as text. The stream had no real tool
+calls, so the loop took that for the final answer, and the room saw nothing.
+It is detected now, and the next model in the chain answers — the same
+question got a one-line answer from Super in the same probe.
+
+**The typed decider was tried and left out.** A small `decider.py` was wired
+in using NVIDIA's `/v1/decisions` endpoint with `noul`/`choice`/`score`
+questions — typed probabilities, one output token, no format to get wrong.
+On the room's own labelled messages it scored 15/20, and adding embedding-
+retrieved memories made that 14/19. The recent messages were already in the
+state; the memories were near in meaning but not in the conversation, and
+they lowered P(for bot) on real questions. The module stays in the tree as a
+finished option, the old scanner stays in the answering path because it
+measured better, and the history flag defaults off.
+
 ### It talks
 
 ```
