@@ -560,3 +560,50 @@ check_true("and it reports before it does",
            "lost Discord at" in open(bot_main.__file__).read())
 check_true("and the login retry tears the client down between attempts",
            "await bot.close()" in open(bot_main.__file__).read())
+
+
+
+# ---------------------------------------------------------------------------
+# Background jobs wait for a quiet room and yield when it comes back.
+# ---------------------------------------------------------------------------
+class FakeChannel:
+    id = "1569657875368902666"
+    async def send(self, content=None, **kw):
+        return None
+
+
+async def _check_jobs():
+    import jobs
+    import proactive
+
+    check("a job waits an hour by default", int(jobs.JOB_QUIET_SECONDS), 3600)
+
+    state = proactive.state_for(ch := "1569657875368902666")
+    state.last_human = __import__("time").time() - 600      # 10 minutes ago
+    quiet, why = await jobs._room_is_quiet(FakeChannel())
+    check_true("the room talking means the job waits", not quiet)
+    check_true("and it says how long ago somebody spoke",
+               "minutes ago" in why)
+
+    state.last_human = __import__("time").time() - 7200     # two hours ago
+    quiet, why = await jobs._room_is_quiet(FakeChannel())
+    check_true("a quiet room lets the job run", quiet)
+    check_true("and it says how quiet", "quiet for" in why)
+
+    proactive.state_for(ch).last_human = 0.0
+    quiet, why = await jobs._room_is_quiet(FakeChannel())
+    check_true("a room nobody has spoken in lets it run", quiet)
+
+    # And the gate is in start_agent_task, before the job is created.
+    import inspect
+
+    src = inspect.getsource(jobs.start_agent_task)
+    check_true("the gate runs before the job starts",
+               "_room_is_quiet(channel)" in src
+               and src.index("_room_is_quiet") < src.index("next_job_id"))
+    run_src = inspect.getsource(jobs._run_job)
+    check_true("and a running job yields to the room",
+               "should_stop=_room_spoke" in run_src
+               and "the room came back" in run_src)
+
+asyncio.run(_check_jobs())

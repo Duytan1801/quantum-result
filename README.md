@@ -680,6 +680,42 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### Background jobs wait for a quiet room, and yield when it comes back
+
+The room asked for it plainly: *when somebody asks, stop other tasks and
+just focus on the conversation; after everyone is done and no one talking for
+an hour, start the background job.*
+
+`start_agent_task()` now has a gate before anything is created — it reads the
+room's own record of when a person last spoke, and refuses with a reason if
+it is inside an hour:
+
+```
+Background job not started - somebody spoke 10 minutes ago - a background
+job waits for 60 minutes of quiet first. The room is talking, so I am
+staying in the conversation instead of running a background agent.
+```
+
+And a job already running passes `should_stop` to the agent loop, so when the
+room addresses the bot the job is **abandoned** rather than competing for
+attention — the same shape as the answering path's interruption levels.
+
+### The graph is on by default, because "on unless asked" was never a default
+
+The status page read `{'on': False}` while `render.yaml` said
+`GRAPH_MEMORY=1`. A blueprint env value only reaches a service when Render
+re-syncs the service definition, not on a plain git-push deploy — so the flag
+never arrived, exactly like the Kaggle token. A switch that needs a dashboard
+click nobody was told about is not a default, so the default is on and the
+switch is now the opt-out.
+
+Backfill also moved off the ready path into a background thread and is
+bounded (default 40 rows): an inline rebuild would hold `on_ready` — the
+thing that tells Render the bot is alive — hostage for hours, because
+ingestion costs several LLM calls per message. The graph file is on the
+platform's ephemeral disk, which is fine because `conversation_history` in
+Supabase is the durable record: a lost graph is a rebuild, not a hole.
+
 ### The bot stopped answering because Discord banned the login
 
 Render's log made it plain:

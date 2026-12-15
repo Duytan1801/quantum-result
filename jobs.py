@@ -198,6 +198,28 @@ async def _run_job(job_id: str, channel, user_id: str, topic: str, agent_name: s
             "content": system_prompt,
         }]
 
+        # A running job gives up its attention when the room comes back.
+        # A person asking a question is the room asking for the bot, and a
+        # background agent that keeps running through that is exactly the
+        # "stop other tasks" the room asked for.
+        job_start = time.monotonic()
+
+        def _room_spoke():
+            try:
+                from proactive import state_for
+
+                last = state_for(
+                    str(getattr(channel, "id", ""))).last_human
+            except Exception:
+                return ""
+            if last and last > job_start - 30:
+                from main import LAST_DEMANDED
+
+                seen = LAST_DEMANDED.get(str(getattr(channel, "id", "")))
+                if seen and seen[0] + 0.0 > job_start:
+                    return "critical"
+            return ""
+
         result = await run_agent_loop(
             messages,
             user_id=None,
@@ -207,7 +229,18 @@ async def _run_job(job_id: str, channel, user_id: str, topic: str, agent_name: s
             persist=False,
             on_step=report,
             max_tokens=spec["max_tokens"],
+            should_stop=_room_spoke,
         )
+        if result.get("stopped"):
+            print(f"job {job_id} abandoned - the room came back")
+            try:
+                await channel.send(
+                    f"🛑 **Job {job_label(job_id)} stopped** — the room came "
+                    f"back to talking, and a conversation comes before a "
+                    f"background job.")
+            except Exception:
+                pass
+            return
 
         answer = result["answer"]
         files = [p for p in tracker if os.path.exists(p)]
@@ -295,6 +328,36 @@ def _same_topic(a: str, b: str) -> bool:
     return SequenceMatcher(None, key_a, key_b).ratio() >= _SAME_TOPIC_RATIO
 
 
+# How long the room has to be quiet before a background job is allowed to
+# run. The rule the room asked for: when somebody asks, the conversation is
+# the job - a background agent must not compete with a person for the bot's
+# attention. It waits until the room has been quiet for an hour and then
+# works, and it is abandoned if the room comes back.
+JOB_QUIET_SECONDS = float(os.getenv("JOB_QUIET_SECONDS", "3600"))
+
+
+async def _room_is_quiet(channel) -> tuple[bool, str]:
+    """Has this room been quiet long enough for a background job?
+
+    Reads the room's own record of when a person last spoke. A job that
+    starts while the room is talking spends the bot's attention on work
+    nobody asked for right now, which is the thing the room asked to stop.
+    """
+    try:
+        from proactive import state_for
+
+        idle = state_for(str(getattr(channel, "id", ""))).last_human
+    except Exception:
+        idle = 0.0
+    if not idle:
+        return True, "nobody has spoken in this room"
+    waited = time.time() - idle
+    if waited >= JOB_QUIET_SECONDS:
+        return True, f"quiet for {int(waited // 60)} minutes"
+    return False, (f"somebody spoke {int(waited // 60)} minutes ago - a "
+                   f"background job waits for {int(JOB_QUIET_SECONDS // 60)}")
+
+
 async def start_agent_task(agent_name: str, topic: str, channel=None,
                             user_id=None) -> str:
     """Start a background agent task and return a short status line.
@@ -308,6 +371,21 @@ async def start_agent_task(agent_name: str, topic: str, channel=None,
     spec = get_agent(agent_name)
     if spec is None:
         return f"Error: unknown agent '{agent_name}'. Available: {', '.join(AGENTS)}."
+
+    # A person is asking, so the conversation comes first. The room asked
+    # for this directly: "when someone ask, stop other tasks and just
+    # focusing on the conversation, after everyone is done and no one
+    # talking for like an hour, start working background job". A job that
+    # starts now would spend the bot's attention on work nobody asked for.
+    quiet, why = await _room_is_quiet(channel)
+    if not quiet:
+        return (
+            f"Background job not started - {why} minutes of quiet first. "
+            f"The room is talking, so I am staying in the conversation "
+            f"instead of running a background agent. It will run itself "
+            f"once the room has been quiet for "
+            f"{int(JOB_QUIET_SECONDS // 60)} minutes."
+        )
 
     # Two jobs doing the same work at once is wasted compute and a doubled
     # answer in the channel. One is already running: point at it instead.

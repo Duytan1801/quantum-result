@@ -54,6 +54,20 @@ from config import NVIDIA_API_URL, NVIDIA_API_KEY
 # Where the graph lives. A file, so a restart keeps what it learned; the
 # alternative is a Neo4j or FalkorDB server, which this deployment does not
 # have and should not need for a memory layer.
+# The durable home for the graph, and the fallback.
+#
+# Render's blueprint could set GRAPH_MEMORY=1, but a blueprint env value
+# only reaches a service when Render re-syncs the service definition - not
+# on a plain git-push deploy - so the live status page read `{'on': False}`
+# with the flag sitting in render.yaml. A switch that needs a dashboard
+# click nobody was told about is not a default, so the default is on and
+# the switch exists to turn it *off*.
+GRAPH_MEMORY = (os.getenv("GRAPH_MEMORY", "1").strip().lower()
+                not in ("", "0", "false", "no"))
+
+# The graph is a file on the platform's disk, which is wiped every deploy.
+# That is acceptable because the durable record is `conversation_history`:
+# `backfill()` rebuilds from it. A lost graph is a rebuild, not a hole.
 GRAPH_PATH = os.getenv("GRAPH_MEMORY_PATH",
                        os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                     ".graph"))
@@ -257,8 +271,7 @@ def enabled(scope: str) -> bool:
     A test room contributes nothing, exactly as in `scopes.scope_plan` - a
     graph built from a test's messages is a graph that remembers a test.
     """
-    switch = os.getenv("GRAPH_MEMORY", "0").strip().lower()
-    if not switch or switch in ("0", "false", "no"):
+    if not GRAPH_MEMORY:
         return False
     from scopes import is_test_scope
 
@@ -362,7 +375,7 @@ async def recall(scope: str, query: str, limit: int = 6) -> list[str]:
     return [f for f in out if f][:limit]
 
 
-async def backfill(scope: str, limit: int = 200) -> int:
+async def backfill(scope: str, limit: int = 0) -> int:
     """Rebuild this room's graph from the record that survives.
 
     The embedded driver keeps the graph in a file, and a file on a hosting
@@ -376,8 +389,15 @@ async def backfill(scope: str, limit: int = 200) -> int:
     it can be rebuilt from the durable store whenever it is lost. A lost
     graph is a rebuild, not a hole.
 
+    `limit` is a bound on the work, and 0 means "the last few minutes" - a
+    start-up rebuild that ingests everything would take hours at several
+    LLM calls a message. 0 builds the recent tail; a positive number builds
+    that many rows for an explicit one-off rebuild.
+
     Returns how many rows went in.
     """
+    if limit == 0:
+        limit = int(os.getenv("GRAPH_BACKFILL_LIMIT", "40"))
     if not enabled(scope):
         return 0
     built = await graph()
@@ -441,8 +461,7 @@ async def backfill(scope: str, limit: int = 200) -> int:
 def status() -> dict:
     """What the graph has been doing, for the status page."""
     return {
-        "on": bool(os.getenv("GRAPH_MEMORY", "0").strip().lower()
-                   not in ("", "0", "false", "no")),
+        "on": GRAPH_MEMORY,
         "built": is_available(),
         "path": GRAPH_PATH,
         "ingested": _state["ingested"],

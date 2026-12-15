@@ -52,16 +52,29 @@ def test_the_switch():
     check_true("and it reports itself as not built",
                not gm.is_available())
 
-    # Off unless asked for. A second memory layer that starts writing on
-    # its own is a second thing to debug.
+    # On, unless turned off. The switch was "off unless asked for" until
+    # the live status page showed why that is not a default: render.yaml
+    # said GRAPH_MEMORY=1 and the process still read {'on': False}, because
+    # a blueprint env value only reaches a service when Render re-syncs the
+    # service definition - not on a plain git-push deploy. A switch that
+    # needs a dashboard click nobody was told about is not a default, so the
+    # default is on and the switch is there to turn it off.
     keep = os.environ.get("GRAPH_MEMORY")
+    ROOM = "channel:1569"
     try:
-        os.environ["GRAPH_MEMORY"] = "0"
-        check_true("off by default", not gm.enabled(ROOM := "channel:1569"))
-        os.environ["GRAPH_MEMORY"] = ""
-        check_true("and an empty value means off", not gm.enabled(ROOM))
-        os.environ["GRAPH_MEMORY"] = "1"
-        check_true("1 means on, for a real room", gm.enabled(ROOM))
+        import importlib
+
+        def _with_switch(value):
+            os.environ["GRAPH_MEMORY"] = value
+            return importlib.reload(gm)
+
+        check_true("on by default", gm.GRAPH_MEMORY)
+        off = _with_switch("0")
+        check_true("0 turns it off", not off.enabled(ROOM))
+        off = _with_switch("")
+        check_true("and an empty value means off", not off.enabled(ROOM))
+        on = _with_switch("1")
+        check_true("1 means on, for a real room", on.enabled(ROOM))
 
         # And the test-room rule holds here exactly as it does in the
         # scope plan: a graph built from a test's messages is a graph that
