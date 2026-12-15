@@ -418,3 +418,23 @@ if FAILED:
         print(f"  - {name}")
     sys.exit(1)
 print(f"all {PASSED} checks passed")
+
+# ---------------------------------------------------------------------------
+# Kaggle is a fallback, not the first thing the model reaches for.
+# ---------------------------------------------------------------------------
+from tools import TOOLS
+
+code_tool = next((t for t in TOOLS
+                  if t.get("function", {}).get("name") == "code"), None)
+kaggle_tool = next((t for t in TOOLS
+                    if t.get("function", {}).get("name") == "kaggle_run"), None)
+check("both tools are offered",
+      bool(code_tool and kaggle_tool), True)
+if code_tool and kaggle_tool:
+    code_desc = code_tool["function"]["description"].lower()
+    check_true("the code tool is named the default", "default" in code_desc)
+    check_true("and Kaggle is named the fallback", "fallback" in code_desc)
+    check_true("and the model is told to try here first",
+               "try here first" in code_desc)
+    check_true("Kaggle is for heavy work only",
+               "gpu" in kaggle_tool["function"]["description"].lower())

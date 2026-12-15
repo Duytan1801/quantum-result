@@ -680,6 +680,35 @@ the eighth  super-vl 0.6s  SPEAK follow_up | jade's "cailonma" | cailonma meanin
 Three days of silence became two of three days speaking, from one well-formed
 call each.
 
+### The bot stopped answering because Discord banned the login
+
+Render's log made it plain:
+
+```
+discord.errors.HTTPException: 429 Too Many Requests (error code: 0):
+You are being blocked from accessing our API temporarily due to exceeding
+global rate limits.
+```
+
+The failure was at `bot.run()`, before `on_ready` — so the bot never came
+online. Worse, the process died, Render restarted it, the restart logged in
+again, and that login got another 429. Each restart made the ban longer.
+
+The entrypoint now waits inside the process instead of dying: 429, 5xx and
+connection failures are retried with a growing backoff capped at fifteen
+minutes, respecting `Retry-After` when Discord sends it. A 401 or 403 is a
+bad token and is never retried. The Flask page stays alive throughout, so
+Render does not see a dead service and does not start another restart.
+
+### Kaggle is the fallback, not the default
+
+The code tool is now named the default in its own description, and
+`kaggle_run` is described as the thing to reach for *only* when the sandbox
+cannot do the job — a GPU, a Kaggle dataset, or a long training run. Kaggle
+was being suggested as the first stop for heavy work, and its token can be
+refused for kernels independently of the bot; a fallback should not be the
+thing the model tries first.
+
 ### Stage 1 of the algorithm: a reaction is not a turn
 
 The flowchart the room drew starts with *"Is it for Lain?"* — and the bot

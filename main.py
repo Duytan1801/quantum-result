@@ -2907,6 +2907,59 @@ async def on_message(message):
 # ---------------------------------------------------------------------------
 # Guarded, so that the module can be imported by a test without the bot
 # trying to log in.
+
+# Discord's global limit is per IP, and it hits at *login*. When it fires the
+# process used to die, Render restarted it, the restart logged in again, and
+# that login got another 429 - a loop that kept the room without a bot for
+# hours. Waiting inside this process breaks the loop: the Flask page stays
+# alive and Discord's limit has time to clear. Only 429 and connection
+# failures are waited out; a bad token is not retried.
+LOGIN_RETRY_SECONDS = float(os.getenv("DISCORD_LOGIN_RETRY", "60"))
+LOGIN_RETRY_MAX = float(os.getenv("DISCORD_LOGIN_RETRY_MAX", "900"))
+
+
+def _login_failure(exc: Exception) -> bool:
+    """Should we wait and try again, or is this a permanent refusal?"""
+    if isinstance(exc, (discord.errors.HTTPException,
+                        discord.errors.ConnectionClosed,
+                        discord.errors.GatewayNotFound)):
+        status = getattr(exc, "status", None)
+        if status is not None and 400 <= status < 500 and status != 429:
+            return False
+        return True
+    if isinstance(exc, (OSError, TimeoutError, asyncio.TimeoutError)):
+        return True
+    return False
+
+
+def _login_wait(exc: Exception, elapsed: float) -> float:
+    """Respect Retry-After when Discord sends one, else back off gently."""
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    try:
+        if headers:
+            retry_at = float(headers.get("Retry-After") or 0)
+            if 0 < retry_at <= LOGIN_RETRY_MAX:
+                return retry_at + 2
+    except (TypeError, ValueError):
+        pass
+    return min(LOGIN_RETRY_SECONDS * (2 ** min(elapsed // 120, 3)),
+               LOGIN_RETRY_MAX)
+
+
 if __name__ == "__main__":
     keep_alive()
-    bot.run(os.environ["DISCORD_TOKEN"])
+    waited = 0.0
+    while True:
+        try:
+            bot.run(os.environ["DISCORD_TOKEN"])
+            break
+        except Exception as exc:
+            if not _login_failure(exc):
+                print(f"discord refused the login permanently: {exc}")
+                raise
+            pause = _login_wait(exc, waited)
+            waited += pause
+            print(f"discord is not taking the login "
+                  f"({type(exc).__name__}: {str(exc)[:100]}) - "
+                  f"waiting {int(pause)}s and trying again")
+            time.sleep(pause)

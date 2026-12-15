@@ -518,3 +518,25 @@ if FAILED:
         print(f"  FAILED: {f}")
     sys.exit(1)
 print("ALL GREEN")
+
+
+# ---------------------------------------------------------------------------
+# A Discord 429 at login must not kill the process.
+# ---------------------------------------------------------------------------
+import discord
+
+import main as bot_main
+
+class BadLogin(discord.errors.HTTPException):
+    def __init__(self, status):
+        self.status = status
+
+check("429 is waited out", bot_main._login_failure(BadLogin(429)), True)
+check("401 is permanent", bot_main._login_failure(BadLogin(401)), False)
+check("a 500 is waited out", bot_main._login_failure(BadLogin(500)), True)
+check("a timeout is waited out",
+      bot_main._login_failure(TimeoutError()), True)
+check_true("the backoff grows but is capped",
+           bot_main._login_wait(BadLogin(429), 0)
+           < bot_main._login_wait(BadLogin(429), 300)
+           <= bot_main.LOGIN_RETRY_MAX)

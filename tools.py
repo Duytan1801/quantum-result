@@ -579,11 +579,15 @@ TOOLS = [
         "function": {
             "name": "code",
             "description": (
-                "Execute code. Use for data processing, string/file work, or "
-                "algorithms on data you already have. For pure math and "
-                "symbolic computation, use the wolfram_alpha tool instead. "
-                "For heavy work - training a model, or fitting something over "
-                "a real dataset - use kaggle_run instead: it has a GPU.\n"
+                "Execute code. This is the DEFAULT for code - use it first. "
+                "Use for data processing, string/file work, or algorithms on "
+                "data you already have. For pure math and symbolic "
+                "computation, use the wolfram_alpha tool instead.\n"
+                "Only reach for kaggle_run when this sandbox cannot do the "
+                "job: it needs a GPU, a Kaggle dataset, or a long training "
+                "run. Kaggle is a fallback, not the first stop - it is slower "
+                "and its token can be refused for kernels independently of "
+                "the bot. Try here first, then fall back if it fails.\n"
                 "It runs on the fast sandbox where one is configured, and on "
                 "Kaggle otherwise, so a script that downloads something or "
                 "installs a package works here too. A package the script "
