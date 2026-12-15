@@ -391,13 +391,16 @@ async def backfill(scope: str, limit: int = 0) -> int:
 
     `limit` is a bound on the work, and 0 means "the last few minutes" - a
     start-up rebuild that ingests everything would take hours at several
-    LLM calls a message. 0 builds the recent tail; a positive number builds
-    that many rows for an explicit one-off rebuild.
+    LLM calls a message. Measured on this room at 282 seconds a message,
+    so the old bound of 40 was three hours of standing LLM calls on
+    every deploy. Five is about twenty-five minutes and recent enough
+    to be useful; a positive number builds that many rows.
+    for an explicit one-off rebuild.
 
     Returns how many rows went in.
     """
     if limit == 0:
-        limit = int(os.getenv("GRAPH_BACKFILL_LIMIT", "40"))
+        limit = int(os.getenv("GRAPH_BACKFILL_LIMIT", "5"))
     if not enabled(scope):
         return 0
     built = await graph()
