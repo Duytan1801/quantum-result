@@ -2377,6 +2377,28 @@ wrong.
 Mentioning the bot (`@Bot hello`) or DMing it also works. `!chatmode on` makes
 the bot reply to every message in a channel without needing a mention.
 
+### The relational graph, measured on the room's own messages
+
+A green flag is not a graph, so it was measured on the room's real messages,
+through Graphiti's extraction with the conversation prompt:
+
+```
+entities: 11  ·  facts: 7 from 6 messages  ·  282s per message
+verdict: working
+```
+
+The zero before it was real too — on `So?` and `Why u kept silent` there is no
+entity-relationship triple to extract, and constraining the prompt to
+interpersonal facts did not change that. The graph extracts the threads that
+have content and correctly leaves the ones that do not.
+
+The finding that matters is the **cost**: 282 seconds per message, because
+each episode makes several LLM calls. The startup backfill was bounded at 40,
+which is three hours of standing LLM calls on every deploy; it is now 5 (about
+twenty-five minutes), and live ingestion stays fire-and-forget so a message
+never waits for the graph. The measured numbers go to `#changelog` where the
+room can see them, which is the standard the live persona record was held to.
+
 ### Background research jobs
 
 The bot decides for itself when a request needs deep work. Ask it to "deep
