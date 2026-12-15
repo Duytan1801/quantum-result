@@ -895,6 +895,14 @@ def proactive_status():
         out.append(f"quiet hours check failed: {exc}")
 
     out.append(f"tick task: {_tick_state()}")
+    try:
+        from main import LAST_LOGIN
+
+        out.append(f"discord login: tries={LAST_LOGIN['tries']} "
+                   f"error={LAST_LOGIN['error'] or 'none'} "
+                   f"at={LAST_LOGIN['at'] or '-'}")
+    except Exception:
+        pass
     out.append(f"last tick error: {LAST_TICK_ERROR.get('error') or 'none'}"
                f"{' at ' + LAST_TICK_ERROR['at'] if LAST_TICK_ERROR.get('at') else ''}"
                f"   last good tick: {LAST_TICK_ERROR.get('ok') or '-'}")
@@ -2946,20 +2954,43 @@ def _login_wait(exc: Exception, elapsed: float) -> float:
                LOGIN_RETRY_MAX)
 
 
-if __name__ == "__main__":
-    keep_alive()
+LAST_LOGIN = {"error": "", "tries": 0, "at": ""}
+
+
+async def _run_bot():
+    """Login with backoff, then hold the gateway open.
+
+    `bot.run()` cannot be called twice on the same client: after a failed
+    login the client keeps state from the attempt, so the retry loop above
+    waited, called run again, and never actually came online. Discord's
+    `start()` is just `login()` then `connect()`, so the retry belongs at
+    `login()` - which has no state to clean up when it fails.
+    """
+    token = os.environ["DISCORD_TOKEN"]
     waited = 0.0
     while True:
         try:
-            bot.run(os.environ["DISCORD_TOKEN"])
+            await bot.login(token)
+            LAST_LOGIN["error"] = ""
             break
         except Exception as exc:
             if not _login_failure(exc):
+                LAST_LOGIN["error"] = str(exc)[:200]
                 print(f"discord refused the login permanently: {exc}")
                 raise
             pause = _login_wait(exc, waited)
             waited += pause
+            LAST_LOGIN["tries"] += 1
+            LAST_LOGIN["error"] = str(exc)[:200]
+            LAST_LOGIN["at"] = time.strftime("%H:%M:%S")
             print(f"discord is not taking the login "
                   f"({type(exc).__name__}: {str(exc)[:100]}) - "
-                  f"waiting {int(pause)}s and trying again")
-            time.sleep(pause)
+                  f"waiting {int(pause)}s and trying again "
+                  f"(attempt {LAST_LOGIN['tries']})")
+            await asyncio.sleep(pause)
+    await bot.connect()
+
+
+if __name__ == "__main__":
+    keep_alive()
+    asyncio.run(_run_bot())

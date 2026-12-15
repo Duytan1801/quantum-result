@@ -694,11 +694,23 @@ The failure was at `bot.run()`, before `on_ready` — so the bot never came
 online. Worse, the process died, Render restarted it, the restart logged in
 again, and that login got another 429. Each restart made the ban longer.
 
-The entrypoint now waits inside the process instead of dying: 429, 5xx and
-connection failures are retried with a growing backoff capped at fifteen
-minutes, respecting `Retry-After` when Discord sends it. A 401 or 403 is a
-bad token and is never retried. The Flask page stays alive throughout, so
-Render does not see a dead service and does not start another restart.
+The first fix was wrong. It retried `bot.run()` in a loop, but discord.py
+cannot run the same client twice after a failed login — the client keeps
+state from the attempt, so the loop waited, called `run()` again, and never
+actually came online. Reading `Client.start()` settled it: it is only
+`login()` then `connect()`. The retry now belongs at `login()`, which has no
+state to clean up when it fails; `connect()` runs once after it succeeds.
+
+429, 5xx and connection failures are retried with a growing backoff capped
+at fifteen minutes, respecting `Retry-After` when Discord sends it. A 401
+or 403 is a bad token and is never retried. The Flask page stays alive, so
+Render does not see a dead service and does not start another restart, and
+the status page now shows how many login attempts there have been and the
+last error — the room was silent for hours with nothing to read.
+
+The 429 is on Render's shared egress IP, not the token: the same token logs
+in fine from this machine. Waiting is the only lever code has; a dedicated
+IP is the infrastructure answer.
 
 ### Kaggle is the fallback, not the default
 
