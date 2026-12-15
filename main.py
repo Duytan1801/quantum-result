@@ -2498,7 +2498,7 @@ def _watch_gateway():
             # for many minutes is not going to complete; treat it as dead.
             if READY.get("called"):
                 started[0] = time.time()
-            elif time.time() - started[0] > LOGIN_RETRY_MAX * 2:
+            elif time.time() - started[0] > login_timeout * 4:
                 print("watchdog: the login never completed - restarting")
                 _report(f"🔴 the bot's login never completed - restarting "
                         f"after {int(time.time() - started[0]) // 60} minutes")
@@ -3294,7 +3294,21 @@ async def _run_bot():
                     f"({type(exc).__name__}) - waiting {int(pause)}s, "
                     f"attempt {LAST_LOGIN['tries']}")
             await asyncio.sleep(pause)
-    await bot.connect()
+
+    # And the gateway connection is bounded too. A login that succeeds
+    # followed by a `connect()` that hangs is the same dead state with the
+    # same signature - `login_tries: 0`, no `on_ready`, no report - and it
+    # is what the live bot is doing right now: eight minutes alive, Flask
+    # answering, Discord never connected.
+    try:
+        await asyncio.wait_for(bot.connect(),
+                               timeout=login_timeout)
+    except asyncio.TimeoutError:
+        print("discord: the gateway connection never completed")
+        _report("🔴 the bot's gateway connection never completed - "
+                "the process is being restarted")
+        time.sleep(3)
+        os._exit(1)
 
 
 if __name__ == "__main__":

@@ -2377,6 +2377,19 @@ wrong.
 Mentioning the bot (`@Bot hello`) or DMing it also works. `!chatmode on` makes
 the bot reply to every message in a channel without needing a mention.
 
+### And the hang was in `connect()`, not `login()`
+
+After bounding the login the live bot showed the same dead signature a
+different way: `login_tries: 0`, no `on_ready`, Flask answering, no report —
+eight minutes and counting. `login()` had succeeded and `connect()` was
+hanging, because it builds its websocket the same timeout-free way.
+
+So both halves are bounded now: `login()` at 90s and `connect()` at 90s, and
+a hang in either restarts the process and says so in the changelog. The
+watchdog's patience for "never got connected" dropped from thirty minutes to
+six, because a connect that has not finished in ninety seconds is not going
+to.
+
 ### The relational graph, measured on the room's own messages
 
 A green flag is not a graph, so it was measured on the room's real messages,

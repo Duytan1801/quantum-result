@@ -614,3 +614,5 @@ check_true("the login attempt is bounded",
            "asyncio.wait_for(bot.login(token)" in src_of_main)
 check_true("and a hung login is restarted by the watchdog",
            "the login never completed" in src_of_main)
+check_true("the gateway connection is bounded too",
+           "asyncio.wait_for(bot.connect()" in open(bot_main.__file__).read())
