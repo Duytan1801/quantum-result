@@ -63,6 +63,15 @@ from tools import BASE_DIR, safe_path, web_search, wolfram_alpha
 intents = discord.Intents.default()
 intents.message_content = True
 intents.guilds = True
+# Who is typing, live. Discord emits this per keystroke-burst and it is the
+# single best signal the detector has ever been offered: the person's hands
+# are on the keyboard right now, and the question is *whose* turn it is
+# after they stop. The room's own log is full of half-messages answered
+# mid-thought ("min e^(k(abs(X)-lambda))" arrived as a piece of a sentence)
+# and of messages the bot answered while the sender was still typing the
+# next one. The typing intent is not privileged in Discord's bot docs -
+# it needs no special approval - so it is on.
+intents.typing = True
 
 # What the bot is allowed to ping.
 #
@@ -170,6 +179,44 @@ NEWS_STATUS: dict = {}
 # a turn in flight always wrote its whole answer, because nothing was
 # connected to the hooks that already existed.
 LAST_DEMANDED: dict[str, tuple[float, str]] = {}
+
+# Who is typing in which room, and when they were last seen doing it.
+#
+# `channel_id -> {author_id: monotonic_time}`. Discord sends a typing event
+# a few seconds apart while somebody types, so a stale entry simply ages
+# out: the presence detector asks `typing_in(channel)` and gets the people
+# whose hands are still on the keyboard.
+TYPING_NOW: dict[str, dict[str, float]] = {}
+TYPING_TTL = float(os.getenv("TYPING_TTL", "12"))
+
+
+def typing_in(channel_id: str, *, author_id: str = "") -> float | None:
+    """When this author last typed, or how many people are typing now.
+
+    With an `author_id`: how long ago that person last typed, or None.
+    Without one: the most recent typing in the room from anybody else,
+    so the detector can tell whether somebody is mid-sentence.
+
+    The room's own log showed why this matters: "min e^(k(abs(X)-lambda))"
+    was sent while the sender was still typing, and the bot answered it.
+    Here the detector can see the hands and wait.
+    """
+    now = time.monotonic()
+    others = {a: at for a, at in TYPING_NOW.get(str(channel_id), {}).items()
+              if now - at < TYPING_TTL}
+    TYPING_NOW[str(channel_id)] = others
+    if author_id:
+        return others.get(str(author_id))
+    if not others:
+        return None
+    return now - max(min(others.values()), 0.0)
+
+
+def typing_authors(channel_id: str) -> list[str]:
+    """Who in this room has their hands on the keyboard right now."""
+    now = time.monotonic()
+    return [a for a, at in TYPING_NOW.get(str(channel_id), {}).items()
+            if now - at < TYPING_TTL]
 
 # Channels the cache did not have, fetched from the API instead. The
 # guild cache is empty until Discord sends a GUILD_CREATE, and a quiet
@@ -856,6 +903,51 @@ def home():
     return "Bot is alive\n"
 
 
+@app.route("/health")
+def health():
+    """Is Discord connected, and how long since the last message?
+
+    The incident this page exists for: Render woke the service, the web
+    server answered, and Discord was never connected - so the bot looked
+    alive and was not. 503 here is a bot that cannot answer.
+    """
+    import urllib.request
+
+    try:
+        port = int(os.environ.get("PORT", 3000))
+    except ValueError:
+        port = 3000
+    base = os.environ.get("PUBLIC_URL") or f"http://127.0.0.1:{port}"
+
+    ok = bool(READY.get("called")) and bool(
+        getattr(bot, "is_ready", lambda: False)())
+    waits = 0
+    try:
+        from main import LAST_LOGIN
+
+        waits = LAST_LOGIN.get("tries", 0)
+    except Exception:
+        pass
+
+    body = {
+        "ok": ok,
+        "discord": "connected" if ok else "not connected",
+        "on_ready_at": READY.get("at"),
+        "login_tries": waits,
+    }
+    if ok:
+        # Keep the container warm: a request that leaves the process may
+        # not count as traffic for the platform that is deciding whether to
+        # sleep it, so also hit our own public URL.
+        try:
+            urllib.request.urlopen(f"{base}/", timeout=10).read()
+        except Exception:
+            pass
+    from flask import jsonify
+
+    return (jsonify(body), 200 if ok else 503)
+
+
 @app.route("/proactive")
 def proactive_status():
     """What the proactive tick thinks it is doing.
@@ -1049,7 +1141,34 @@ def run_flask():
 
 
 def keep_alive():
+    """Serve the status pages, and keep the container warm.
+
+    The keep-alive is not cosmetic. Render's free tier sleeps a service
+    that gets no traffic, and the log showed what waking it then costs:
+    `hibernate-wake-error`, a 503 for the room, and a bot that cannot
+    answer. So the process pings its own public URL on a timer - a request
+    the platform sees - and the page it pings is the health one, so a
+    failure to connect to Discord is visible rather than silent.
+    """
     Thread(target=run_flask, daemon=True).start()
+    Thread(target=_keep_warm, daemon=True).start()
+    Thread(target=_watch_gateway, daemon=True).start()
+
+
+def _keep_warm():
+    """Ping our own health page forever, so the platform does not sleep."""
+    import urllib.request
+
+    every = float(os.getenv("KEEP_WARM_SECONDS", "300"))
+    port = int(os.environ.get("PORT", 3000))
+    base = os.environ.get("PUBLIC_URL") or f"http://127.0.0.1:{port}"
+    while True:
+        try:
+            urllib.request.urlopen(f"{base}/health", timeout=15).read()
+        except Exception:
+            # A failure here is logged by the next real check, not by this.
+            pass
+        time.sleep(every)
 
 
 # ---------------------------------------------------------------------------
@@ -2272,12 +2391,145 @@ def _remember_known_people():
                                    "plain": name})
 
 
+CHANGELOG_CHANNEL = "1579723411557449778"
+
+
+def _report(text: str) -> None:
+    """Say something in the changelog, from the bot's own token.
+
+    Downtime used to be invisible: the status page said connected, the
+    process was alive, and nothing in the room could see that the gateway
+    had been dead for an hour. This is the only channel that shows.
+    """
+    try:
+        import urllib.request
+
+        from config import NVIDIA_API_URL  # noqa: F401  (loaded in prod)
+        token = os.environ.get("DISCORD_TOKEN")
+        if not token:
+            return
+        payload = json.dumps({"content": text,
+                              "allowed_mentions": {"parse": []}}).encode()
+        request = urllib.request.Request(
+            f"https://discord.com/api/v10/channels/"
+            f"{CHANGELOG_CHANNEL}/messages",
+            data=payload, method="POST",
+            headers={"Authorization": f"Bot {token}",
+                     "Content-Type": "application/json",
+                     "User-Agent": "downtime-report/1.0"})
+        with urllib.request.urlopen(request, timeout=20) as resp:
+            if resp.status not in (200, 201):
+                print(f"could not report to changelog: {resp.status}")
+    except Exception as exc:
+        # A failure to report a failure must never raise into the thing
+        # that just failed.
+        print(f"could not report to changelog ({str(exc)[:80]})")
+
+
+@bot.event
+async def on_disconnect():
+    """Note that the gateway dropped.
+
+    This is the event that explains the incident the room saw: `on_ready`
+    had fired, the process was alive, the status page said connected - and
+    no message after 04:13:46 was ever stored. The gateway had silently
+    dropped and discord.py's own auto-reconnect was stuck.
+
+    So the connection state is recorded here, a watchdog thread reads it,
+    and a dead connection forces a fresh login rather than trusting the
+    library to recover on its own.
+    """
+    print("discord: gateway dropped - the watchdog will reconnect")
+    GATEWAY["at"] = time.time()
+    GATEWAY["ok"] = False
+    _report(f"⚠️ the gateway dropped at "
+            f"{time.strftime('%H:%M:%S')} - the bot is not receiving "
+            f"messages until it reconnects")
+
+
+@bot.event
+async def on_resumed():
+    """The gateway came back."""
+    print("discord: gateway resumed")
+    GATEWAY["ok"] = True
+    GATEWAY["at"] = time.time()
+    _report(f"✅ gateway back at {time.strftime('%H:%M:%S')}")
+
+
+def _watch_gateway():
+    """Watch the Discord connection and restart the process if it dies.
+
+    discord.py's reconnect covers a dropped socket, but not every way the
+    gateway can stop delivering events. The room's log had one: connected,
+    process alive, status page green, on_ready fired - and then no message
+    stored for an hour, because Discord had silently evicted the session.
+
+    When that happens the safest thing is a fresh process: Render starts it,
+    the login retry waits out any outage, and a clean session comes back.
+    Reconnecting inside the same process is how the eviction happened in
+    the first place - a second connect() on a client that already had a
+    gateway is exactly what Discord kills.
+    """
+    every = float(os.getenv("GATEWAY_WATCH_SECONDS", "60"))
+    was_ready = [False]
+    while True:
+        try:
+            missing = getattr(bot, "is_closed", lambda: True)() or \
+                not getattr(bot, "is_ready", lambda: False)()
+            if not missing:
+                was_ready[0] = True
+            elif was_ready[0]:
+                # It was connected and now is not. That is the incident, and
+                # it is reported before the restart so the room knows there
+                # was one, because after a restart the process has no memory
+                # of it.
+                _report(f"🔴 the bot lost Discord at "
+                        f"{time.strftime('%H:%M:%S')} and is restarting - "
+                        f"answers resume in a minute")
+                print("watchdog: the gateway died - restarting the process")
+                time.sleep(3)
+                os._exit(1)
+        except Exception:
+            pass
+        time.sleep(every)
+
+
+GATEWAY: dict = {"ok": False, "at": 0.0}
+
+
+@bot.event
+async def on_typing(channel, user, when):
+    """Record that somebody's hands are on the keyboard.
+
+    This is the signal the detector has wanted: Discord sends it a few
+    seconds apart while somebody types, so the detector can tell whether a
+    message is a finished thought or the first half of one. The bot never
+    speaks while its own typing is the only thing on the channel - typing is
+    not a request for the bot to talk.
+    """
+    try:
+        if user is None or getattr(user, "bot", False):
+            return
+        cid = str(getattr(channel, "id", "") or "")
+        if not cid:
+            return
+        TYPING_NOW.setdefault(cid, {})[str(user.id)] = time.monotonic()
+        # Stale entries are dropped here too, so the map never grows.
+        now = time.monotonic()
+        TYPING_NOW[cid] = {a: at for a, at in TYPING_NOW[cid].items()
+                           if now - at < TYPING_TTL * 3}
+    except Exception:
+        pass
+
+
 @bot.event
 async def on_ready():
     global READY
 
     READY["called"] = True
     READY["at"] = time.time()
+    GATEWAY["ok"] = True
+    GATEWAY["at"] = time.time()
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
 
     # The people in the registry, so a tag can be resolved even before
@@ -2587,6 +2839,8 @@ async def on_message(message):
             bot_name=display_name(bot.user),
             recent=await _recent_messages(message.channel, exclude_id=message.id),
             reply_to=_reply_target(message),
+            typing_user=typing_in(channel_id, author_id=str(message.author.id)),
+            typing_room=typing_in(channel_id),
             bot_spoke_seconds=(time.time() - spoke) if spoke else None,
             awaiting_reply_seconds=reply_wait,
             final=final,
@@ -2958,13 +3212,19 @@ LAST_LOGIN = {"error": "", "tries": 0, "at": ""}
 
 
 async def _run_bot():
-    """Login with backoff, then hold the gateway open.
+    """Login with backoff, then hold the gateway open - one session only.
 
-    `bot.run()` cannot be called twice on the same client: after a failed
-    login the client keeps state from the attempt, so the retry loop above
-    waited, called run again, and never actually came online. Discord's
-    `start()` is just `login()` then `connect()`, so the retry belongs at
-    `login()` - which has no state to clean up when it fails.
+    `bot.run()` cannot be called twice on the same client, and `login()`
+    leaves an aiohttp session behind on every attempt. Neither of those was
+    visible while there was a single call; both are visible now that the
+    retry loop runs during a Discord outage. The result was the bug this
+    docstring is apologising for: two gateway half-sessions, Discord
+    killing the older one, a bot that is connected and receives nothing.
+
+    So: the login retry tears the client down between attempts with
+    `bot.close()`, and `connect()` is only ever called once with a fully
+    fresh client. Reconnecting after that is a *process* restart - a fresh
+    process is a guaranteed clean session - not a second `connect()`.
     """
     token = os.environ["DISCORD_TOKEN"]
     waited = 0.0
@@ -2978,6 +3238,13 @@ async def _run_bot():
                 LAST_LOGIN["error"] = str(exc)[:200]
                 print(f"discord refused the login permanently: {exc}")
                 raise
+            # Tear the half-open client down before trying again, or each
+            # attempt leaves a session behind and Discord kills whichever
+            # of them it decides is redundant.
+            try:
+                await bot.close()
+            except Exception:
+                pass
             pause = _login_wait(exc, waited)
             waited += pause
             LAST_LOGIN["tries"] += 1
@@ -2987,6 +3254,9 @@ async def _run_bot():
                   f"({type(exc).__name__}: {str(exc)[:100]}) - "
                   f"waiting {int(pause)}s and trying again "
                   f"(attempt {LAST_LOGIN['tries']})")
+            _report(f"⚠️ discord refused the login "
+                    f"({type(exc).__name__}) - waiting {int(pause)}s, "
+                    f"attempt {LAST_LOGIN['tries']}")
             await asyncio.sleep(pause)
     await bot.connect()
 

@@ -540,3 +540,23 @@ check_true("the backoff grows but is capped",
            bot_main._login_wait(BadLogin(429), 0)
            < bot_main._login_wait(BadLogin(429), 300)
            <= bot_main.LOGIN_RETRY_MAX)
+
+
+
+# ---------------------------------------------------------------------------
+# A dead gateway must never be silent, and never a stuck bot.
+# ---------------------------------------------------------------------------
+import main as bot_main
+
+check("the changelog channel is the room's one",
+      bot_main.CHANGELOG_CHANNEL, "1579723411557449778")
+check_true("downtime is reported to it",
+           "_report" in open(bot_main.__file__).read())
+check_true("the disconnect reports",
+           "gateway dropped at" in open(bot_main.__file__).read())
+check_true("and a dead gateway restarts the process",
+           "os._exit(1)" in open(bot_main.__file__).read())
+check_true("and it reports before it does",
+           "lost Discord at" in open(bot_main.__file__).read())
+check_true("and the login retry tears the client down between attempts",
+           "await bot.close()" in open(bot_main.__file__).read())

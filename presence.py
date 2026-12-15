@@ -386,7 +386,9 @@ def _classifier_prompt(text: str, *, author_name: str, roster_line: str,
                        bot_spoke_seconds: float | None = None,
                        awaiting_reply_seconds: float | None = None,
                        final: bool = False, name_note: str = "",
-                       bot_aliases: str = "") -> str:
+                       bot_aliases: str = "",
+                       typing_user: float | None = None,
+                       typing_room: float | None = None) -> str:
     rule = _CLASSIFIER_RULE_CHAT if chat_on else _CLASSIFIER_RULE_QUIET
     people = roster_line or author_name
 
@@ -424,6 +426,36 @@ def _classifier_prompt(text: str, *, author_name: str, roster_line: str,
         cooldown = "\n" + _CLASSIFIER_COOLDOWN_RULE.format(
             seconds=int(bot_spoke_seconds))
 
+    typing_note = ""
+    # The typing indicator is live evidence, and it is better evidence than
+    # the guess the scanner makes from the shape of the text. Discord emits
+    # it every few seconds while somebody types, so the detector can tell
+    # "this is a finished line" from "this is the first half of a sentence".
+    #
+    # `typing_room` recent means somebody else is mid-message: a reply now
+    # risks cutting across it. `typing_user` recent means the sender's hands
+    # were on the keyboard moments ago and this is only a first piece - the
+    # room's log has "min e^(k(abs(X)-lambda))" sent while the sender was
+    # still typing, and the bot answered it.
+    if typing_room is not None and typing_room <= 15.0:
+        typing_note = (
+            f"\nSomebody else has been typing in the last "
+            f"{int(typing_room)} seconds, so they may be mid-message. If "
+            "this message is still a whole thought answer it; if it looks "
+            "cut off, wait as though they had just sent half a line.\n"
+        )
+    elif typing_user is not None and typing_user <= 8.0:
+        typing_note = (
+            f"\nThe person who sent this typed the last message only "
+            f"{int(typing_user)} seconds ago and is probably still going. "
+            "Answer it as it stands if it is a whole thought; otherwise "
+            "wait for the rest.\n"
+        )
+    if typing_note and final:
+        typing_note = (
+            "\nThey have stopped typing and this is the whole message.\n"
+        )
+
     final_note = ""
     if final:
         final_note = (
@@ -442,6 +474,7 @@ def _classifier_prompt(text: str, *, author_name: str, roster_line: str,
         + context
         + f"\nMessage from {author_name}:\n"
         + f'"{text[:1500]}"\n'
+        + typing_note
         + reply_note
         + name_note
         + final_note
@@ -557,7 +590,9 @@ async def classify_reply(text: str, *, author_name: str, roster_line: str,
                           bot_spoke_seconds: float | None = None,
                           awaiting_reply_seconds: float | None = None,
                           final: bool = False, name_note: str = "",
-                          bot_aliases: str = ""
+                          bot_aliases: str = "",
+                          typing_user: float | None = None,
+                          typing_room: float | None = None,
                           ) -> tuple[bool, bool, str] | None:
     """Ask the model whether this message is for the bot.
 
@@ -603,6 +638,8 @@ async def classify_reply(text: str, *, author_name: str, roster_line: str,
         final=final,
         name_note=name_note,
         bot_aliases=bot_aliases,
+        typing_user=typing_user,
+        typing_room=typing_room,
     )
 
     # Thinking is switched off: the answer is two characters, and a model
@@ -740,7 +777,9 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
                  bot_name: str = "the bot", recent=(),
                  reply_to: str = "", bot_spoke_seconds: float | None = None,
                  awaiting_reply_seconds: float | None = None,
-                 final: bool = False, cache_extra: str = ""
+                 final: bool = False, cache_extra: str = "",
+                 typing_user: float | None = None,
+                 typing_room: float | None = None,
                  ) -> Decision:
     """Should the bot answer this message?
 
@@ -892,6 +931,8 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
             final=final,
             name_note=name_note,
             bot_aliases=aliases,
+            typing_user=typing_user,
+            typing_room=typing_room,
         )
         if key and cached is not None:
             _cache_put(key, cached)

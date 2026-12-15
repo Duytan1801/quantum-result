@@ -1127,6 +1127,62 @@ def test_a_reaction_is_not_a_turn_for_the_bot():
                    "cached = await classify_reply"))
 
 
+
+def test_the_typing_indicator_is_used():
+    print()
+    print("=" * 70)
+    print("THE TYPING INDICATOR IS USED")
+    print("=" * 70)
+
+    # Discord's best signal for turn-taking, and the detector had none: the
+    # log has "min e^(k(abs(X)-lambda))" sent while the sender was still
+    # typing, and the bot answered it.
+    import time as _time
+
+    import main as bot_main
+    import presence
+
+    cid = "typing-test-room"
+    other = "909453181916938301"
+
+    check("nobody typing means it says so", bot_main.typing_in(cid), None)
+    check("and the room is empty", bot_main.typing_authors(cid), [])
+
+    bot_main.TYPING_NOW[cid] = {other: _time.monotonic()}
+    check_true("somebody typing means it says so recently",
+               (bot_main.typing_in(cid) or 99) < 5.0)
+    check("and they are listed", bot_main.typing_authors(cid), [other])
+    check_true("the author's own typing is answered by id",
+               bot_main.typing_in(cid, author_id=other) is not None)
+    check_true("and somebody else's is not the author's",
+               bot_main.typing_in(cid, author_id="999") is None)
+
+    # A stale entry ages out.
+    bot_main.TYPING_NOW[cid] = {other: _time.monotonic() - 999}
+    check("a stale typing is gone", bot_main.typing_in(cid), None)
+
+    # And it reaches the prompt, which is where it does the work.
+    prompt = presence._classifier_prompt(
+        "min e^(k(abs(X)-lambda))",
+        author_name="jade_m8", roster_line="jade_m8, Lain", bot_name="Lain",
+        chat_on=True, recent=[], reply_to="", bot_spoke_seconds=None,
+        awaiting_reply_seconds=None, final=False,
+        typing_room=6.0)
+    check_true("the prompt says somebody is mid-message",
+               "typing in the last" in prompt)
+    check_true("and what to do about it", "still a whole thought" in prompt)
+
+    # On the final look the wait is over and no typing note is left.
+    final_prompt = presence._classifier_prompt(
+        "min e^(k(abs(X)-lambda))",
+        author_name="jade_m8", roster_line="jade_m8, Lain", bot_name="Lain",
+        chat_on=True, recent=[], reply_to="", bot_spoke_seconds=None,
+        awaiting_reply_seconds=None, final=True,
+        typing_room=6.0)
+    check_true("and the final look drops the waiting hint",
+               "stopped typing and this is the whole message" in final_prompt)
+
+
 async def run_tests():
     await test_the_state_survives_a_restart()
     await test_there_is_no_cap_on_how_often_it_speaks()
@@ -1134,6 +1190,7 @@ async def run_tests():
     await test_the_room_can_stop_the_bot()
     await test_the_room_can_ask_for_a_language()
     test_a_reaction_is_not_a_turn_for_the_bot()
+    test_the_typing_indicator_is_used()
     await test_a_follow_up_in_a_thread_the_bot_is_in()
     await test_the_kinship_terms_are_checked()
     await test_the_room_is_read_before_the_web()
