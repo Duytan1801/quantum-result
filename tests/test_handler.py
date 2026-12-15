@@ -607,3 +607,10 @@ async def _check_jobs():
                and "the room came back" in run_src)
 
 asyncio.run(_check_jobs())
+
+# A login that never finishes must not leave the bot sitting there.
+src_of_main = open(bot_main.__file__).read()
+check_true("the login attempt is bounded",
+           "asyncio.wait_for(bot.login(token)" in src_of_main)
+check_true("and a hung login is restarted by the watchdog",
+           "the login never completed" in src_of_main)

@@ -2486,10 +2486,24 @@ def _watch_gateway():
     """
     every = float(os.getenv("GATEWAY_WATCH_SECONDS", "60"))
     was_ready = [False]
+    started = [time.time()]
     while True:
         try:
             missing = getattr(bot, "is_closed", lambda: True)() or \
                 not getattr(bot, "is_ready", lambda: False)()
+            # The other half of "never stuck": the process is alive and the
+            # login *never finished*. Discord's session has no timeout, so
+            # that is a real state - the live bot sat in it for an hour with
+            # Flask answering and no on_ready. A login that has been pending
+            # for many minutes is not going to complete; treat it as dead.
+            if READY.get("called"):
+                started[0] = time.time()
+            elif time.time() - started[0] > LOGIN_RETRY_MAX * 2:
+                print("watchdog: the login never completed - restarting")
+                _report(f"🔴 the bot's login never completed - restarting "
+                        f"after {int(time.time() - started[0]) // 60} minutes")
+                time.sleep(3)
+                os._exit(1)
             if not missing:
                 was_ready[0] = True
             elif was_ready[0]:
@@ -3242,21 +3256,29 @@ async def _run_bot():
     """
     token = os.environ["DISCORD_TOKEN"]
     waited = 0.0
+    # How long a single login attempt may take. Discord creates its
+    # `aiohttp.ClientSession` with no ClientTimeout at all, so the
+    # `/users/@me` request inside `bot.login()` can hang forever - and the
+    # live bot did exactly that: Flask answering, no on_ready, `login_tries`
+    # at 0, no downtime report, because the request had neither succeeded
+    # nor failed. A hung login must look like a failed one so the retry and
+    # the changelog both work.
+    login_timeout = float(os.getenv("DISCORD_LOGIN_TIMEOUT", "90"))
     while True:
         try:
-            await bot.login(token)
+            await asyncio.wait_for(bot.login(token), timeout=login_timeout)
             LAST_LOGIN["error"] = ""
             break
-        except Exception as exc:
+        except (Exception, asyncio.TimeoutError) as exc:
             if not _login_failure(exc):
                 LAST_LOGIN["error"] = str(exc)[:200]
                 print(f"discord refused the login permanently: {exc}")
                 raise
-            # Tear the half-open client down before trying again, or each
-            # attempt leaves a session behind and Discord kills whichever
-            # of them it decides is redundant.
+            # A timed-out login leaves a half-open session behind. Tear it
+            # down before trying again, or each attempt stacks and Discord
+            # kills whichever of them it decides is redundant.
             try:
-                await bot.close()
+                await asyncio.wait_for(bot.close(), timeout=30)
             except Exception:
                 pass
             pause = _login_wait(exc, waited)

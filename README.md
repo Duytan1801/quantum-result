@@ -700,6 +700,23 @@ And a job already running passes `should_stop` to the agent loop, so when the
 room addresses the bot the job is **abandoned** rather than competing for
 attention — the same shape as the answering path's interruption levels.
 
+### And the login itself could hang forever, which nothing caught
+
+After the last deploy the process came up, Flask answered `/health` with
+`not connected`, and the room sat for an hour. `/health` said
+`login_tries: 0`, no downtime report, `on_ready` never called — so the login
+had *neither succeeded nor failed*. Reading discord.py's
+`HTTPClient.static_login` explains it: the `aiohttp.ClientSession` is
+constructed with **no `ClientTimeout`**, so that one request can hang
+indefinitely.
+
+So the login is now wrapped in `wait_for(..., 90)` — a hung login looks like
+a failed one, which means the backoff, the teardown and the changelog report
+all work — and the watchdog now also covers *"login never completed"*, which
+restarts the process after fifteen minutes rather than letting it sit there.
+`/health` returns 503 when Discord is not connected, so Render and the room
+both see the truth instead of a green page over a silent bot.
+
 ### The graph is on by default, because "on unless asked" was never a default
 
 The status page read `{'on': False}` while `render.yaml` said
