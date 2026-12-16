@@ -2464,27 +2464,20 @@ is what the supervisor and this send path now do.
 Verified with a fake client: a send that 429s twice is delivered on the
 third attempt, and no `.typing()` call remains in `main.py`.
 
-### The relational graph, measured on the room's own messages
+### The relational graph was removed (2026-12-16)
 
-A green flag is not a graph, so it was measured on the room's real messages,
-through Graphiti's extraction with the conversation prompt:
+Graphiti was wired in, measured on the room's own messages (11 entities, 7
+facts from 6 messages), and then removed at the room's instruction. The
+measurement is why: **282 seconds per message** of LLM extraction, a
+background thread rebuilding from an ephemeral file on every deploy, and a
+second memory store competing with the conversation it was meant to support.
+The flat `memories` table (embeddings + `match_memories`) already answers
+"what does the room remember about X" in one vector search.
 
-```
-entities: 11  ·  facts: 7 from 6 messages  ·  282s per message
-verdict: working
-```
-
-The zero before it was real too — on `So?` and `Why u kept silent` there is no
-entity-relationship triple to extract, and constraining the prompt to
-interpersonal facts did not change that. The graph extracts the threads that
-have content and correctly leaves the ones that do not.
-
-The finding that matters is the **cost**: 282 seconds per message, because
-each episode makes several LLM calls. The startup backfill was bounded at 40,
-which is three hours of standing LLM calls on every deploy; it is now 5 (about
-twenty-five minutes), and live ingestion stays fire-and-forget so a message
-never waits for the graph. The measured numbers go to `#changelog` where the
-room can see them, which is the standard the live persona record was held to.
+Removed: `graph_memory.py`, the per-message ingest in `_store_room_message`,
+the startup backfill and announcement, the status-page line, and
+`GRAPH_MEMORY` from `render.yaml`. The sections above that describe the
+graph are kept as the record of when it was live; this one supersedes them.
 
 ### Background research jobs
 

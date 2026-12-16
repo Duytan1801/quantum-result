@@ -304,6 +304,7 @@ def _state_fields(state: ChannelState) -> dict:
     """The state as the plain values the database can hold."""
     return {
         "last_proactive": str(state.last_proactive or 0.0),
+        "last_human": str(state.last_human or 0.0),
         "ignored": str(state.ignored),
         "subjects": " | ".join(
             f"{s}@{t:.0f}" for s, t in
@@ -347,6 +348,7 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
             return default
 
     state.last_proactive = _number("last_proactive")
+    state.last_human = _number("last_human")
     state.ignored = int(_number("ignored"))
     state.silenced_until = _number("silenced_until")
     state.language_until = _number("language_until")
@@ -454,8 +456,15 @@ async def save_state(channel_id: str) -> None:
 
 
 def note_human(channel_id: str, when: float | None = None) -> None:
-    """Somebody said something in this channel."""
-    state_for(channel_id).last_human = when if when is not None else time.time()
+    """Somebody said something in this channel.
+
+    Marked dirty so it is persisted: the tick used to fetch the channel
+    history from Discord every minute just to learn this, because the one
+    place it was kept was memory that a deploy wiped.
+    """
+    state = state_for(channel_id)
+    state.last_human = when if when is not None else time.time()
+    _changed(state, "last_human")
 
 
 def note_bot(channel_id: str, when: float | None = None) -> None:

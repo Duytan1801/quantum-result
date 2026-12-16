@@ -149,7 +149,7 @@ WAITING: dict[str, asyncio.Task] = {}
 # a day, so it is read once and kept for a while - both the proactive tick
 # and the replies use the same copy.
 NEWS_CACHE: tuple[float, list] | None = None
-NEWS_CACHE_TTL = 300
+NEWS_CACHE_TTL = 900
 # What the last read of the news channel found: how many posts were there,
 # how many of them were digests, and what went wrong if something did.
 NEWS_STATUS: dict = {}
@@ -309,6 +309,15 @@ async def _read_news(limit: int = 8, *, force: bool = False) -> list:
     if not force and NEWS_CACHE and now - NEWS_CACHE[0] < NEWS_CACHE_TTL:
         return NEWS_CACHE[1]
 
+    try:
+        from discord_utils import rest_cooldown
+
+        if rest_cooldown() > 30:
+            # Stale news beats another invalid request against a banned IP.
+            return NEWS_CACHE[1] if NEWS_CACHE else []
+    except Exception:
+        pass
+
     from newsfeed import parse_news
 
     cutoff = now - NEWS_MAX_AGE_HOURS * 3600
@@ -445,6 +454,38 @@ async def _recent_messages(channel, limit: int = 8,
     now = time.monotonic()
     if cached and now - cached[0] < RECENT_TTL:
         return cached[1]
+
+    # During a Discord REST ban, read the room from its own record
+    # instead: Supabase is not Discord, and the classifier needs the
+    # context far more than it needs it to be live to the second.
+    try:
+        from discord_utils import rest_cooldown
+
+        cooling = rest_cooldown()
+    except Exception:
+        cooling = 0.0
+    if cooling > 0:
+        try:
+            from presence import channel_scope
+            from storage import db_get_history_all
+
+            rows = await db_get_history_all([channel_scope(channel_id)])
+            said = [r for r in (rows or [])
+                    if r.get("role") != "tool"
+                    and (r.get("content") or "").strip()]
+            lines = []
+            for row in said[-(limit + 2):]:
+                if exclude_id is not None and str(row.get("id")) == str(exclude_id):
+                    continue
+                who = ("the bot" if row.get("role") == "assistant"
+                       else (row.get("name") or "someone"))
+                lines.append((who, (row.get("content") or "")[:300]))
+                if len(lines) >= limit:
+                    break
+            RECENT_MESSAGES[channel_id] = (now, lines)
+            return lines
+        except Exception as exc:
+            print(f"could not read recent messages from the record: {exc}")
 
     lines = []
     try:
@@ -588,132 +629,10 @@ async def _store_room_message(message, channel_id: str) -> None:
         print(f"could not store the message in {channel_id}: {exc}")
         return
 
-    # And the same message into the graph, as an episode. The flat record
-    # keeps the words; the graph keeps what the words made true, and which
-    # of it is still true. It is a second store, not the only one - see
-    # graph_memory.py - and it is switched off by default until it has been
-    # measured against the flat one on this room.
-    try:
-        import graph_memory
-
-        if graph_memory.enabled(scope):
-            await graph_memory.ingest(scope, speaker or "someone", content)
-    except Exception as exc:
-        print(f"could not store the message in the graph in {channel_id}: {exc}")
-
     STORED_MESSAGES[message_id] = time.time()
     while len(STORED_MESSAGES) > STORED_MESSAGES_MAX:
         oldest = next(iter(STORED_MESSAGES))
         STORED_MESSAGES.pop(oldest, None)
-
-
-async def _announce_graph_once() -> None:
-    """Say once, in the room, that the bot remembers things as a graph now.
-
-    A change to how the bot remembers is a change to what it can tell the
-    room it knows, and the room is entitled to be told rather than left to
-    infer it from the answers getting better. So the first time this comes
-    online with a graph, it says so - once, and never again, because a
-    changelog told every time the bot restarts is the same noise as an
-    `U YAPPING ALOT`.
-
-    The announcement is only made if the graph is actually up. A claim made
-    in the room that is not true in the process is worse than no claim,
-    which is the whole reason this checks rather than asserts.
-    """
-    try:
-        import graph_memory
-
-        # Rebuild the graphs in the background, not here. Each episode costs
-        # several LLM calls - measured on this room at roughly four minutes a
-        # message - so backfilling inline would hold on_ready for hours.
-        # on_ready must stay quick: it is the thing that tells Render the
-        # bot is alive, and the room's messages cannot queue behind it.
-        def _rebuild_graphs():
-            try:
-                import asyncio
-
-                async def _go():
-                    try:
-                        rooms = await db_list_chat_channels()
-                    except Exception:
-                        return
-                    for _cid in rooms:
-                        if graph_memory.enabled(f"channel:{_cid}"):
-                            print(f"graph backfill: rebuilding {_cid}")
-                            try:
-                                await graph_memory.backfill(f"channel:{_cid}")
-                            except Exception as exc:
-                                print(f"graph backfill failed in "
-                                      f"{_cid}: {str(exc)[:80]}")
-                asyncio.run(_go())
-            except Exception as exc:
-                print(f"could not rebuild the graphs: {exc}")
-
-        Thread(target=_rebuild_graphs, daemon=True).start()
-
-        # The switch, read the way the module reads it. A graph that is not
-        # wanted is not announced as if it were.
-        if not graph_memory.GRAPH_MEMORY:
-            return
-        built = await graph_memory.graph()
-        if built is None:
-            print("graph memory is off or would not start - no announcement")
-            return
-    except Exception as exc:
-        print(f"could not check the graph for the announcement: {exc}")
-        return
-
-    # Once per deployment of the feature, not once per restart. The flag is
-    # a stored setting, so a redeploy does not make the bot say it again.
-    rooms = []
-    try:
-        rooms = await db_list_chat_channels()
-    except Exception as exc:
-        print(f"graph announcement: no rooms to say it in ({exc})")
-        return
-    if not rooms:
-        print("graph announcement: no rooms to say it in")
-        return
-    cid = str(rooms[0])
-    print(f"graph announcement: {cid} is the first room")
-
-    channel = bot.get_channel(int(cid))
-    if channel is None:
-        try:
-            channel = await bot.fetch_channel(int(cid))
-        except Exception as exc:
-            print(f"graph announcement: could not open {cid} ({exc})")
-            return
-    if channel is None:
-        print(f"graph announcement: {cid} did not resolve to a channel")
-        return
-
-    try:
-        from storage import db_get_fact
-
-        if await db_get_fact(f"setting:graph:{cid}", "announced"):
-            print(f"graph announcement: already said in {cid}")
-            return
-    except Exception as exc:
-        print(f"graph announcement: could not read the flag ({exc})")
-
-    line = (
-        "cơ chế nhớ theo mối quan hệ đã lên rồi nha - từ giờ mình giữ cái "
-        "gì đang đúng và cái gì đã hết đúng, chứ không phải một danh sách "
-        "phẳng nữa. hỏi mình cái gì cũng được :>"
-    )
-    try:
-        await channel.send(line)
-        print(f"announced the graph in {cid}")
-        try:
-            from storage import db_set_fact
-
-            await db_set_fact(f"setting:graph:{cid}", "announced", "1")
-        except Exception:
-            pass
-    except Exception as exc:
-        print(f"could not announce the graph in {cid}: {exc}")
 
 
 async def _remember_bot_message(scope: str, content: str) -> None:
@@ -1012,16 +931,6 @@ def proactive_status():
                f"{time.strftime('%H:%M:%S', time.localtime(READY['at'])) if READY.get('at') else '-'}"
                f" error={READY.get('error') or 'none'}")
     out.append(f"rooms known in memory: {list(SHARED_CHANNELS.keys()) or 'none'}")
-
-    # The relational layer, and the one-time announcement about it. Both are
-    # on this page because both were silent: the announcement did not fire
-    # the first time and there was nothing on any page to say why.
-    try:
-        import graph_memory
-
-        out.append(f"graph memory: {graph_memory.status()}")
-    except Exception as exc:
-        out.append(f"graph memory: unknown ({exc})")
 
     try:
         from storage import db_list_chat_channels
@@ -1874,34 +1783,13 @@ async def _tick_once():
 
     now = time.time()
 
-    # Every few minutes, the room's record is filled in from Discord's
-    # own history of the channel.
-    #
-    # The bot writes down every message it sees, and it does not see
-    # every message: a deploy, a restart or a dropped connection leaves
-    # a hole, and the model is then asked to answer questions about a
-    # room that is missing what was said in it. The hole is closed from
-    # Discord's side, which is the side that has the truth.
-    global CATCH_UP_TICK
-    CATCH_UP_TICK += 1
-    if CATCH_UP_TICK >= CATCH_UP_EVERY_TICKS:
-        CATCH_UP_TICK = 0
-        # Not during a Discord REST ban: every history fetch then is another
-        # invalid request against the same shared-IP bucket that banned us.
-        try:
-            from discord_utils import rest_cooldown
-
-            cooling = rest_cooldown()
-        except Exception:
-            cooling = 0.0
-        if cooling > 30:
-            print(f"catch-up: skipped - discord rest cooldown "
-                  f"({int(cooling)}s left)")
-        else:
-            try:
-                await _catch_up_rooms()
-            except Exception as exc:
-                print(f"catch-up: failed: {exc}")
+    # No periodic catch-up here any more. It re-fetched 300 messages of
+    # Discord history every five minutes per room, forever, to fill holes
+    # that only exist after a restart - and the startup catch-up in
+    # on_ready already fills those, once. During a Discord IP ban every
+    # one of those fetches was another invalid request against the same
+    # shared bucket. Live messages are stored as they arrive; a gateway
+    # drop is covered by the next startup catch-up.
 
     try:
         channels = await db_list_chat_channels()
@@ -2000,10 +1888,11 @@ async def _tick_channel(cid: str, news, now: float) -> None:
     # while the bot was running, so after a restart - and the bot is
     # restarted every time it is deployed - it thought nobody had
     # spoken in days, and stayed quiet. The channel knows better.
-    last_human = await _last_human_at(channel)
-    if last_human:
-        state = state_for(cid)
-        state.last_human = max(state.last_human, last_human)
+    state = state_for(cid)
+    if not state.last_human:
+        last_human = await _last_human_at(channel)
+        if last_human:
+            state.last_human = max(state.last_human, last_human)
 
     ok, why = gate(cid, now=now)
     if not ok:
@@ -2569,17 +2458,6 @@ async def on_ready():
     except Exception as exc:
         READY["error"] = f"the tick did not start: {exc}"
         traceback.print_exc()
-
-    # Once, the first time the bot comes online with a graph: say so in the
-    # room. It is a change to how the bot remembers things, and the room is
-    # entitled to be told it happened rather than left to infer it from the
-    # answers getting better. It says nothing at all when the switch is off
-    # or the graph would not start - a claim made in the room that is not
-    # true in the process is worse than no claim.
-    try:
-        await _announce_graph_once()
-    except Exception as exc:
-        print(f"could not announce the graph: {exc}")
 
     # Fill in the holes in the rooms' records.
     #
