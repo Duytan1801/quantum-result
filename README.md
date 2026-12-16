@@ -2464,6 +2464,24 @@ is what the supervisor and this send path now do.
 Verified with a fake client: a send that 429s twice is delivered on the
 third attempt, and no `.typing()` call remains in `main.py`.
 
+### And one return path had seven values where five were expected
+
+The tick error that kept appearing in the logs — `too many values to unpack
+(expected 5, got 7)`, live since 2026-12-10 — was one return statement in
+`decide_moment`: the below-floor path returned
+`("", "", "", score, why, 0, "")`. A blind patch that threaded the score
+through the returns had appended `, 0, ""` to a tuple that already had five
+values. It only fired when a decision scored below the floor, so most ticks
+were fine and the failing ones looked like noise.
+
+It also hid behind a broken harness: `test_proactive.py` had no summary or
+exit code at all, so its FAIL lines never failed the suite — which is how
+5 stale pins (the removed overlap check, the old floor of 4, the old
+reads wording, the old QUIET-chain semantics) sat green for days. The
+summary now runs at the very end and exits nonzero, the stale pins assert
+the current design, and a regression test exercises the below-floor return
+directly: 188/188 checks, genuinely gating.
+
 ### The relational graph was removed (2026-12-16)
 
 Graphiti was wired in, measured on the room's own messages (11 entities, 7

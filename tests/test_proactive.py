@@ -216,13 +216,14 @@ async def main():
     ok, why = proactive.check_line("mấy đứa cứ bàn về AI đó :))")
     check_true(f"a line of her own is fine ({why})", ok)
 
-    # A model asked for a line about a thing will often reach for an
-    # example and swap the subject out - which is the same sentence with
-    # a new noun in it, and reads exactly as canned as the original.
+    # A swapped subject is POSTED now, deliberately. The overlap check
+    # that refused it scored 83% for a real line and 83% for a canned echo
+    # - no signal - so it was removed; see
+    # test_the_example_check_measures_something.
     swapped = example.replace("cái này", "cái kang wei")
     ok, why = proactive.check_line(swapped)
-    check_true(f"an example with the subject swapped out is not posted ({why})",
-               not ok)
+    check_true(f"a swapped-subject line is posted - the overlap check is gone ({why})",
+               ok)
 
     # The subject she has in mind decides which of the things she knows
     # she is thinking about. Left to itself she reaches for whichever
@@ -991,7 +992,7 @@ def test_the_repeat_check_reads_the_whole_line():
     check_true("speak_once takes the bot's own lines at full length",
                "said_before" in params)
     check_true("and it is used by the check",
-               "repeats(text, [(\"the bot\", s) for s in said_before])"
+               "repeats(text, said_before)"
                in inspect.getsource(proactive.speak_once))
 
 
@@ -1079,8 +1080,8 @@ def test_the_moment_decision_is_scored():
     # coherence (30), dynamics (30), expected impact (23), urgency (14),
     # originality (16) - and the five levels are their words, from
     # "would not say it even if asked" to "would interrupt to say it".
-    check("the floor is the paper's High",
-          proactive.MOMENT_MOTIVATION, 4)
+    check("the floor is the paper's Neutral (lowered from High: High muted the room)",
+          proactive.MOMENT_MOTIVATION, 3)
     check_true("the eight motivations are the eight they measured",
                len(proactive.MOTIVATIONS) == 8)
     check_true("relevance leads them", proactive.MOTIVATIONS[0] == "relevance")
@@ -1139,10 +1140,10 @@ def test_the_moment_decision_is_told_what_she_already_read():
                "reads=()," in src)
     check_true("and tells the model what it already knows",
                "You have already read these up" in src)
-    check_true("and tells it not to read them again",
-               "Do not read any of them again" in src)
-    check_true("and to say QUIET when that is all that is left",
-               "say QUIET" in src)
+    check_true("and tells it not to look them up again",
+               "Do not look any of them up again" in src)
+    check_true("and to talk from what it read instead of going quiet",
+               "talk about them from what you read" in src)
 
     # And both callers hand the list over, so neither the first look nor
     # the one after a refusal goes back to the same story.
@@ -1253,10 +1254,13 @@ def test_a_cheap_quiet_is_an_opinion_not_the_verdict():
     import inspect
 
     src = inspect.getsource(proactive.decide_moment)
-    check_true("a QUIET from an earlier model asks the next one",
-               "if model == MOMENT_MODELS[-1]" in src)
-    check_true("and the last model's QUIET is still final",
-               src.count("continue") >= 1)
+    # The chain is (capable, cheap) now, so the first well-formed answer
+    # decides - a QUIET from Super is final, and only an unusable answer
+    # (decision is None) falls through to Bolt.
+    check_true("the first well-formed answer decides, QUIET included",
+               "MOMENT_MODELS[-1]" not in src
+               and 'startswith("QUIET")' in src
+               and "if not text:" in src)
     check_true("the chain has somewhere to fall to",
                len(proactive.MOMENT_MODELS) >= 2)
 
@@ -1318,8 +1322,8 @@ def test_the_floor_is_not_a_mute_switch():
 
     sig = _i.signature(proactive.decide_moment)
     check_true("the decision returns its score",
-               sig.return_annotation is not None
-               and "score" in str(sig.return_annotation))
+               "return kind, target, query, score, why"
+               in inspect.getsource(proactive.decide_moment))
 
 
 
@@ -1337,19 +1341,13 @@ def test_the_example_check_measures_something():
     # and the thing it lets through at the same number has no signal in it.
     from prompts import proactive_examples
 
-    ex = "wait, they actually shipped that? That's wild"
-    example = next((e for e in proactive_examples("English")
-                    if "shipped" in e.lower()), ex)
-    ew = proactive._words(example)
-
+    # The examples are fragments now (see prompts.PROACTIVE_EXAMPLES), so
+    # the historical 83%/83% measurement is against the old list. What
+    # matters now: a real line in an old example's shape is said, and an
+    # example echoed verbatim is still refused.
+    example = proactive_examples("English")[0]
     real = "wait they actually told ai labs to pause encryption research? That's wild"
-    canned = example.replace("shipped", "released")
-    a = len(proactive._words(real) & ew) / len(ew)
-    b = len(proactive._words(canned) & ew) / len(ew)
-    print(f"   a real line scores {a:.0%}, a canned echo scores {b:.0%}")
-    check_true("and they are too close to tell apart", abs(a - b) < 0.05)
 
-    # So the overlap check is gone, and the word-for-word one stays.
     ok, _ = proactive.check_line(real, [])
     check_true("the real line is said", ok)
     ok2, why = proactive.check_line(example, [])
@@ -1397,3 +1395,40 @@ def test_her_own_lines_have_one_shape_everywhere():
 
 
 asyncio.run(main())
+
+
+# Regression: the below-floor return in decide_moment yielded 7 values
+# ("", "", "", score, why, 0, "") where every caller unpacks 5 - so every
+# below-floor decision raised ValueError in speak_once and killed that tick
+# (live in the logs since 2026-12-10, recorded as a tick error, recovered
+# next minute, never noticed). This exercises that exact path.
+async def _check_below_floor_return():
+    import proactive as _p
+
+    async def _fake_complete(model, messages, max_tokens=200, thinking=False):
+        return "SPEAK join | a thought | - | 1 | dynamics"
+
+    real = _p._complete
+    _p._complete = _fake_complete
+    try:
+        out = await _p.decide_moment(
+            bot_name="Lain", people="jade_m8, Lain", channel_name="model",
+            lines=[("jade_m8", "hi lain")], now=1797400000.0,
+            idle_minutes=30, subjects=[], stamps=[], reads=[])
+    finally:
+        _p._complete = real
+    assert len(out) == 5, f"decide_moment returned {len(out)} values: {out!r}"
+    assert out[0] == "" and out[3] == 1 and out[4] == "dynamics", out
+    print("  ok   a below-floor decision returns 5 values with its score")
+
+
+asyncio.run(_check_below_floor_return())
+
+print()
+print("=" * 70)
+print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
+if FAILED:
+    for f in FAILED:
+        print(f"  FAILED: {f}")
+    sys.exit(1)
+print("ALL GREEN")

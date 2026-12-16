@@ -1528,7 +1528,7 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                     print(f"proactive: the moment was scored {score} "
                           f"({why or 'no reason given'}), and the floor is "
                           f"{MOMENT_MOTIVATION} - keeping quiet")
-                    return "", "", "", score, why, 0, ""
+                    return "", "", "", score, why
                 return kind, target, query, score, why
             # The first model that answers decides. A clean QUIET is an
             # answer, not a failure, and it ends the decision - which is
