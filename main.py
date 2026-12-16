@@ -3193,7 +3193,7 @@ async def on_message(message):
 # alive and Discord's limit has time to clear. Only 429 and connection
 # failures are waited out; a bad token is not retried.
 LOGIN_RETRY_SECONDS = float(os.getenv("DISCORD_LOGIN_RETRY", "60"))
-LOGIN_RETRY_MAX = float(os.getenv("DISCORD_LOGIN_RETRY_MAX", "900"))
+LOGIN_RETRY_MAX = float(os.getenv("DISCORD_LOGIN_RETRY_MAX", "1800"))
 # Bounds on the two phases of coming online: the REST login and the wait for
 # the gateway to say ready. `connect()` itself is NOT bounded - it blocks for
 # the lifetime of the connection by design, and wrapping it in a timeout is
@@ -3217,16 +3217,38 @@ def _login_failure(exc: Exception) -> bool:
 
 
 def _login_wait(exc: Exception, elapsed: float) -> float:
-    """Respect Retry-After when Discord sends one, else back off gently."""
-    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    """How long to wait before the next login attempt.
+
+    Discord's word first: a 429 carries a `Retry-After`, and retrying before
+    it expires just extends the ban - on a shared IP (Render's egress is
+    shared with every other free service on it) our own attempts are a
+    minority of the traffic, but they still count against the same bucket.
+    This discord.py version does not parse `retry_after` onto the exception,
+    so it is read from the attribute if present, else the response headers.
+
+    Without one, exponential backoff on the total time already waited:
+    60, 120, 240, 480, 960, then capped. The old formula divided elapsed by
+    120 first, which produced two flat 60s waits before anything grew -
+    and in the restart loop of the previous bug every process restarted
+    the sequence at 60s, indefinitely.
+
+    Returns seconds to sleep, at most an hour even if Discord asks longer.
+    """
+    retry_at = getattr(exc, "retry_after", None)
+    if retry_at is None:
+        headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+        try:
+            retry_at = float(headers.get("Retry-After")
+                             or headers.get("retry-after") or 0)
+        except (TypeError, ValueError, AttributeError):
+            retry_at = None
     try:
-        if headers:
-            retry_at = float(headers.get("Retry-After") or 0)
-            if 0 < retry_at <= LOGIN_RETRY_MAX:
-                return retry_at + 2
+        retry_at = float(retry_at) if retry_at else 0.0
     except (TypeError, ValueError):
-        pass
-    return min(LOGIN_RETRY_SECONDS * (2 ** min(elapsed // 120, 3)),
+        retry_at = 0.0
+    if retry_at > 0:
+        return min(retry_at + 2, 3600.0)
+    return min(LOGIN_RETRY_SECONDS * (2 ** min(elapsed // 60, 5)),
                LOGIN_RETRY_MAX)
 
 
