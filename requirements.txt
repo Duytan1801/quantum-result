@@ -1,0 +1,24 @@
+discord.py
+flask
+python-dotenv
+supabase
+openai
+httpx
+daytona
+matplotlib
+Excalidraw-Interface
+cairosvg
+kaggle
+# The kaggle package imports `six` (kaggle/models/upload_file.py) but does
+# not declare it as a dependency, so without this the import dies half way
+# through and every later attempt fails with a misleading "partially
+# initialized module" error.
+six
+# Academic literature search (Google Scholar) and PDF text extraction.
+scholarly
+# scholarly 1.7 imports `bibtexparser.bibdatabase`, which bibtexparser 2.x
+# renamed. Without this pin the import fails and every paper search dies.
+bibtexparser<2
+pymupdf
+# The Hub client, used to download models and datasets.
+huggingface_hub

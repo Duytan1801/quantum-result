@@ -1,0 +1,133 @@
+services:
+  - type: web
+    name: quantum-discord-bot
+    env: python
+    buildCommand: |
+      # Node is needed for the KaTeX + MathJax renderer. Without it the bot
+      # silently falls back to matplotlib's mathtext, which cannot typeset
+      # \begin{aligned} and friends.
+      curl -fsSL https://nodejs.org/dist/v20.18.0/node-v20.18.0-linux-x64.tar.xz | tar -xJ -C /opt
+      export PATH=/opt/node-v20.18.0-linux-x64/bin:$PATH
+      # Call npm through node explicitly: the npm launcher has a
+      # `#!/usr/bin/env node` shebang, so it fails unless node is on PATH.
+      node /opt/node-v20.18.0-linux-x64/lib/node_modules/npm/bin/npm-cli.js install --prefix ./render --no-audit --no-fund
+      pip install -r requirements.txt
+    startCommand: python main.py
+    envVars:
+      - key: NODE_BINARY
+        value: /opt/node-v20.18.0-linux-x64/bin/node
+      # The room is in Vietnam, and the bot's hours are the room's hours.
+      # Without this the container runs on UTC, and "the small hours" means
+      # seven in the morning in Saigon - which is why the bot was quiet all
+      # day and nobody could tell why.
+      - key: TZ
+        value: Asia/Ho_Chi_Minh
+      # The proactive half of the bot, written out rather than left to the
+      # defaults: a stale value in the dashboard is enough to keep it
+      # silent, and silent is the failure nobody notices. No cap, no quiet
+      # hours, two minutes of silence is enough, a line every ten minutes
+      # at most, and nothing is off for being a day old.
+      - key: PROACTIVE_ENABLED
+        value: "1"
+      - key: PROACTIVE_TICK_SECONDS
+        value: "60"
+      - key: PROACTIVE_MIN_IDLE_SECONDS
+        value: "120"
+      - key: PROACTIVE_MIN_GAP_MINUTES
+        value: "10"
+      - key: PROACTIVE_MAX_PER_DAY
+        value: "0"
+      # How long the bot stays quiet after somebody tells it to stop.
+      # "Stop ur gibbering" was in the room and the bot kept talking.
+      - key: PROACTIVE_SILENCE_MINUTES
+        value: "60"
+      # How long an explicit "speak in English" request holds. The room
+      # asked for English, got one English answer, and then went back to
+      # Vietnamese on the next line.
+      - key: PROACTIVE_LANGUAGE_MINUTES
+        value: "240"
+      # 0 means no cap: nothing is switched off for the room being quiet
+      # for a day.
+      - key: PROACTIVE_MAX_IDLE_MINUTES
+        value: "0"
+      - key: PROACTIVE_QUIET_HOURS
+        value: ""
+      # The room as it was, and the model deciding whether to answer.
+      #
+      # Both are on, and both were measured on the real room before they
+      # were switched on.
+      #
+      # FULL_HISTORY gives the model the whole room instead of a window
+      # of it. The room is 1,598 rows, and after the tool rows are taken
+      # out and the near-identical answers are cleaned it is about 29,000
+      # tokens - which fits, and which matters: the answer to "what does
+      # she mad about" was a link Jade had posted six hours earlier, 87%
+      # of the way into the room, where the old window could not see it.
+      # So the bot went and searched the web for it.
+      #
+      # MODEL_DECIDES lets the answering model decide whether the bot
+      # speaks - but only for the messages Discord cannot place and the
+      # cheap scanner was not sure about, and only for the messages that
+      # could be a question or a request. The gate in front of it is
+      # what stops the bot answering every laugh in the room: measured
+      # over the real room, the deciding model answered ":)))???" and
+      # "Lol", which is exactly what the room complained about
+      # ("stop ur gibbering").
+      #
+      # Measured on the real room, against the labels the room's own log
+      # carries: the scanner is 15 out of 15 on the messages whose real
+      # addressee the log can tell, the deciding model is 12 out of 15,
+      # and the two questions the room complained about not being
+      # answered went from one out of three to three out of three.
+      - key: FULL_HISTORY
+        value: "1"
+      - key: MODEL_DECIDES
+        value: "1"
+      # The relational memory layer: the room's messages are written into
+      # a temporal graph as well as into the flat record, so a fact can be
+      # asked "what is true now" instead of "what has ever been said".
+      # It is a second layer behind the first, not a replacement - see
+      # graph_memory.py - and it costs a few LLM calls per message, so it
+      # is the one switch here that adds latency to every turn.
+      - key: GRAPH_MEMORY
+        value: "1"
+      # How much of a person's own scope is read alongside a room. A
+      # person's scope is a different conversation - in Damian's case a
+      # bigger one than the room - so it is read as a window.
+      - key: PERSON_ROWS
+        value: "120"
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: MINIMAX_MODEL
+        value: minimaxai/minimax-m3.1-flash
+      - key: NVIDIA_MODEL
+        value: nvidia/nemotron-3.5-super-vl-120b-a12b
+      # The second vision model, behind the Super VL in the chain.
+      - key: STEP5_MODEL
+        value: stepfun-ai/step-5-preview
+      # Where the plain code tool runs. "both" means the fast sandbox when
+      # there is a Daytona key and Kaggle's cloud compute when there is
+      # not - without this the code tool answers every call with "not
+      # configured" on the deployment.
+      - key: CODE_BACKEND
+        value: both
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: DAYTONA_API_KEY
+        sync: false
+      - key: LANGSEARCH_API_KEY
+        sync: false
+      - key: WOLFRAM_APP_ID
+        sync: false
+      - key: EMBED_MODEL
+        value: nvidia/nemotron-3.5-embed-1b
+      - key: KAGGLE_API_TOKEN
+        sync: false

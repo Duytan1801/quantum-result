@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.env
+venv/
+.env.local
+.DS_Store
+bot_files/
+render/node_modules/
+tests/answer.txt
+tests/probe/
+tests/*.log
+.venv/
+
+# The graph is a derived index, rebuilt from the room's own record.
+# It is never source.
+.graph/
