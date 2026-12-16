@@ -1,6 +1,8 @@
 """Discord message helpers: splitting long replies and sending them."""
 
+import asyncio
 import os
+import time
 import shutil
 import tempfile
 
@@ -165,9 +167,14 @@ async def send_long(target, content: str, code_block: bool = False, footer: str 
         for kind, value in outgoing:
             if kind == "image":
                 try:
-                    await _send(target, file=discord.File(value))
+                    await _send_with_retry(
+                        lambda: _send(target, file=discord.File(value)))
                 except Exception as exc:
-                    await _send(target, f"⚠️ Could not attach {os.path.basename(value)}: {exc}")
+                    if not _is_429(exc):
+                        try:
+                            await _send(target, f"⚠️ Could not attach {os.path.basename(value)}: {exc}")
+                        except Exception:
+                            pass
                 continue
 
             # Discord rejects a message with no visible content:
@@ -180,21 +187,26 @@ async def send_long(target, content: str, code_block: bool = False, footer: str 
 
             try:
                 if first and hasattr(target, "reply"):
-                    sent.append(await target.reply(value,
-                                                   allowed_mentions=allowed_mentions))
+                    sent.append(await _send_with_retry(
+                        lambda: target.reply(
+                            value, allowed_mentions=allowed_mentions)))
                 else:
-                    sent.append(await _send(target, value,
-                                            allowed_mentions=allowed_mentions))
+                    sent.append(await _send_with_retry(
+                        lambda: _send(target, value,
+                                      allowed_mentions=allowed_mentions)))
             except Exception as exc:
                 # One message that Discord will not accept must not cost the
-                # user the rest of the answer.
+                # user the rest of the answer. During a 429 ban the warning
+                # send would be one more invalid request against the same
+                # bucket, so it is skipped then.
                 print(f"could not send a message part: {exc}")
-                try:
-                    sent.append(await _send(
-                        target, f"⚠️ A part of this reply failed to send: {exc}",
-                        allowed_mentions=allowed_mentions))
-                except Exception:
-                    pass
+                if not _is_429(exc):
+                    try:
+                        sent.append(await _send(
+                            target, f"⚠️ A part of this reply failed to send: {exc}",
+                            allowed_mentions=allowed_mentions))
+                    except Exception:
+                        pass
             first = False
     finally:
         if render_dir:
@@ -208,3 +220,76 @@ async def _send(target, content=None, **kwargs):
     if hasattr(target, "send"):
         return await target.send(content, **kwargs)
     return await target.channel.send(content, **kwargs)
+
+
+# When Discord's REST API last told this process to back off, and until when.
+# A global 429 (error code 0, Cloudflare IP ban on Render's shared egress) is
+# raised by discord.py instead of being waited out internally, and every
+# further request during the window is another invalid request counting
+# toward the 10,000-in-10-minutes ban threshold. So sends wait out the
+# window here, and other REST work (catch-up) checks `rest_cooldown()`
+# and skips while it is running.
+_REST_UNTIL = 0.0
+
+
+def rest_cooldown() -> float:
+    """Seconds left in a Discord REST cooldown this process knows about."""
+    return max(0.0, _REST_UNTIL - time.monotonic())
+
+
+def _is_429(exc: Exception) -> bool:
+    import discord
+
+    return (isinstance(exc, discord.HTTPException)
+            and getattr(exc, "status", None) == 429)
+
+
+def _retry_after_of(exc: Exception) -> float:
+    retry_at = getattr(exc, "retry_after", None)
+    if retry_at is None:
+        headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+        try:
+            retry_at = float(headers.get("Retry-After")
+                             or headers.get("retry-after") or 0)
+        except (TypeError, ValueError, AttributeError):
+            retry_at = None
+    try:
+        return float(retry_at) if retry_at else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+async def _send_with_retry(make_coro, attempts: int = 4):
+    """Send, waiting out a 429 window instead of losing the reply.
+
+    `make_coro` is a zero-argument callable returning a fresh coroutine per
+    attempt (coroutines cannot be re-awaited, and a `discord.File` cannot be
+    sent twice).
+
+    discord.py already waits out ordinary per-route 429s internally; this
+    only fires for the raised ones - Cloudflare IP bans (error code 0, the
+    live failure of 2026-12-16, where four replies in 13 seconds each died
+    on a 429 and nothing was posted). Waits honour Retry-After, capped at
+    180s per wait, and publish the cooldown so other REST work can pause.
+    """
+    global _REST_UNTIL
+    last = None
+    for attempt in range(attempts):
+        wait = rest_cooldown()
+        if wait > 0:
+            await asyncio.sleep(min(wait, 180.0))
+        try:
+            return await make_coro()
+        except Exception as exc:
+            if not _is_429(exc) or attempt == attempts - 1:
+                raise
+            last = exc
+            wait = _retry_after_of(exc)
+            if wait <= 0:
+                wait = [5.0, 30.0, 90.0][min(attempt, 2)]
+            wait = min(wait + 2, 180.0)
+            _REST_UNTIL = time.monotonic() + wait
+            print(f"discord send rate-limited (429) - retrying in "
+                  f"{wait:.0f}s (attempt {attempt + 2}/{attempts})")
+            await asyncio.sleep(wait)
+    raise last

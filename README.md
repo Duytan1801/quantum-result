@@ -2437,6 +2437,33 @@ outliving the ready-timeout is not cancelled, a transient login failure
 retries with zero `close()` calls, and outage + recovery are both
 reported. `tests/test_handler.py` pins all of it.
 
+### No outbound typing indicator, and sends that survive a ban
+
+The outbound typing indicator is deleted. It was not doing detector work —
+the *inbound* typing signal is (`on_typing` + `typing_user`/`typing_room`
+in the classifier prompt) — and the outbound one was actively harmful
+during the 2026-12-16 outage: discord.py's `Typing.__aenter__` awaits
+`send_typing` directly, so a Cloudflare 429 there aborted the whole answer
+before the model was called (four replies died in 13 seconds at 06:04 UTC),
+and its loop kept firing invalid requests into the same ban bucket.
+
+Sends now retry through a ban instead of dying on it. Every chunk goes
+through `_send_with_retry`: a 429 waits out `Retry-After` (or 5s/30s/90s
+when Discord sends none, capped at 180s a wait, four attempts) and records
+a process-wide cooldown that catch-up checks and pauses during. The
+warning message that used to follow a failed send is skipped on a 429 —
+during a ban it is one more invalid request against the same bucket.
+
+The ban itself is Discord's Cloudflare IP limit: 10,000 invalid responses
+(401/403/429) in ten minutes from one IP, blocked for about an hour. Our
+token logs in fine from a local machine (`200 lain2`); Render's shared
+egress IP is the scarce resource. The code can only be a good citizen
+during it — few attempts, long waits, nothing else hammering REST — which
+is what the supervisor and this send path now do.
+
+Verified with a fake client: a send that 429s twice is delivered on the
+third attempt, and no `.typing()` call remains in `main.py`.
+
 ### The relational graph, measured on the room's own messages
 
 A green flag is not a graph, so it was measured on the room's real messages,

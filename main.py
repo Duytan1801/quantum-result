@@ -1213,19 +1213,18 @@ async def attach_images(target, files: list, caption: str = None):
 async def ask(ctx, *, question: str):
     plan = await _scope_plan(ctx.channel.id, ctx.author.id)
     roster = await _channel_roster(str(ctx.channel.id), ctx.channel)
-    async with ctx.typing():
-        result = await get_nvidia_response_full(
-            ctx.author.id,
-            question,
-            ctx.channel,
-            attachments=ctx.message.attachments,
-            scopes=plan.read,
-            write_scope=plan.primary,
-            write_scopes=plan.write,
-            shared=plan.shared,
-            speaker=person_entry(ctx.author),
-            roster=roster,
-        )
+    result = await get_nvidia_response_full(
+        ctx.author.id,
+        question,
+        ctx.channel,
+        attachments=ctx.message.attachments,
+        scopes=plan.read,
+        write_scope=plan.primary,
+        write_scopes=plan.write,
+        shared=plan.shared,
+        speaker=person_entry(ctx.author),
+        roster=roster,
+    )
     await send_long(ctx, result["answer"], footer=result["footer"])
     await attach_images(ctx, result.get("files") or [])
 
@@ -1234,34 +1233,33 @@ async def ask(ctx, *, question: str):
 async def run_code(ctx, language: str = "python", *, code: str):
     """Run a snippet. Usage: !run python print("hello")"""
     files = []
-    async with ctx.typing():
-        if language.lower() in ("python", "python3", "py"):
-            if not getattr(config, "DAYTONA_API_KEY", ""):
-                # The fast sandbox is only there when Daytona is configured.
-                # Without it, Kaggle runs the snippet - slower, but it works,
-                # and it has the network the sandbox does not have.
-                import kaggle_backend
+    if language.lower() in ("python", "python3", "py"):
+        if not getattr(config, "DAYTONA_API_KEY", ""):
+            # The fast sandbox is only there when Daytona is configured.
+            # Without it, Kaggle runs the snippet - slower, but it works,
+            # and it has the network the sandbox does not have.
+            import kaggle_backend
 
-                state_dir = os.path.join(BASE_DIR, "kaggle", str(ctx.author.id))
-                result = await kaggle_backend.run_code(
-                    code, timeout=600, state_dir=state_dir)
-                text = kaggle_backend.format_output(
-                    result, state_rel=os.path.relpath(state_dir, BASE_DIR))
-                files = [f.get("saved_path") or f.get("path")
-                         for f in result.get("files") or []
-                         if not (f.get("name") or "").endswith(".log")]
-            else:
-                text = await run_code_in_sandbox(code, language)
+            state_dir = os.path.join(BASE_DIR, "kaggle", str(ctx.author.id))
+            result = await kaggle_backend.run_code(
+                code, timeout=600, state_dir=state_dir)
+            text = kaggle_backend.format_output(
+                result, state_rel=os.path.relpath(state_dir, BASE_DIR))
+            files = [f.get("saved_path") or f.get("path")
+                     for f in result.get("files") or []
+                     if not (f.get("name") or "").endswith(".log")]
         else:
-            if not getattr(config, "DAYTONA_API_KEY", ""):
-                # Only Kaggle runs Python, so the other languages have
-                # nowhere to go. Say that, rather than "code execution is
-                # unavailable", which reads like the bot is broken.
-                text = ("Only Python can be run right now - the sandbox that "
-                        "runs JavaScript, TypeScript and shell is not "
-                        "configured. Run it as Python instead.")
-            else:
-                text = await run_code_in_sandbox(code, language)
+            text = await run_code_in_sandbox(code, language)
+    else:
+        if not getattr(config, "DAYTONA_API_KEY", ""):
+            # Only Kaggle runs Python, so the other languages have
+            # nowhere to go. Say that, rather than "code execution is
+            # unavailable", which reads like the bot is broken.
+            text = ("Only Python can be run right now - the sandbox that "
+                    "runs JavaScript, TypeScript and shell is not "
+                    "configured. Run it as Python instead.")
+        else:
+            text = await run_code_in_sandbox(code, language)
     await send_long(ctx, text, code_block=True)
     if files:
         await attach_images(ctx, [f for f in files if f and os.path.exists(f)])
@@ -1270,16 +1268,14 @@ async def run_code(ctx, language: str = "python", *, code: str):
 @bot.command(name="search")
 async def search_web(ctx, *, query: str):
     """Search the web. Usage: !search latest AI news"""
-    async with ctx.typing():
-        result = await web_search(query)
+    result = await web_search(query)
     await send_long(ctx, result)
 
 
 @bot.command(name="calc")
 async def calc(ctx, *, query: str):
     """Compute with WolframAlpha. Usage: !calc integrate x^2 from 0 to 3"""
-    async with ctx.typing():
-        result = await wolfram_alpha(query)
+    result = await wolfram_alpha(query)
     await send_long(ctx, result)
 
 
@@ -1734,8 +1730,7 @@ async def model_cmd(ctx, choice: str = ""):
 @bot.command(name="test_piston")
 async def test_piston(ctx):
     """Test if the code execution sandbox is working. Usage: !test_piston"""
-    async with ctx.typing():
-        result = await run_code_in_sandbox("print('Code sandbox is working!')", "python")
+    result = await run_code_in_sandbox("print('Code sandbox is working!')", "python")
     await send_long(ctx, result, code_block=True)
 
 
@@ -1745,10 +1740,9 @@ async def kaggle_cmd(ctx):
     import kaggle_backend
     from kaggle_backend import force_refresh, kaggle_status
 
-    async with ctx.typing():
-        force_refresh()
-        status = kaggle_status()
-        quota = await kaggle_backend.quota()
+    force_refresh()
+    status = kaggle_status()
+    quota = await kaggle_backend.quota()
 
     lines = [f"**Kaggle status**"]
     lines.append(f"- Env var `KAGGLE_API_TOKEN` set: {status['env_KAGGLE_API_TOKEN_set']}")
@@ -1892,10 +1886,22 @@ async def _tick_once():
     CATCH_UP_TICK += 1
     if CATCH_UP_TICK >= CATCH_UP_EVERY_TICKS:
         CATCH_UP_TICK = 0
+        # Not during a Discord REST ban: every history fetch then is another
+        # invalid request against the same shared-IP bucket that banned us.
         try:
-            await _catch_up_rooms()
-        except Exception as exc:
-            print(f"catch-up: failed: {exc}")
+            from discord_utils import rest_cooldown
+
+            cooling = rest_cooldown()
+        except Exception:
+            cooling = 0.0
+        if cooling > 30:
+            print(f"catch-up: skipped - discord rest cooldown "
+                  f"({int(cooling)}s left)")
+        else:
+            try:
+                await _catch_up_rooms()
+            except Exception as exc:
+                print(f"catch-up: failed: {exc}")
 
     try:
         channels = await db_list_chat_channels()
@@ -3003,86 +3009,85 @@ async def on_message(message):
                 SHARED_CHANNELS[channel_id] = True
                 TRACKER.mark_shared(channel_id)
 
-            async with message.channel.typing():
-                # The model this room chose with !model, if anybody chose
-                # one.
-                room_model = await _room_model(channel_id)
-                # What somebody asked for in this room, if anything. The
-                # room asked for English and got one English answer, and
-                # then Vietnamese again - so the request is read from the
-                # room's own record, not from the last message.
-                try:
-                    from proactive import current_language, line_language
+            # The model this room chose with !model, if anybody chose
+            # one.
+            room_model = await _room_model(channel_id)
+            # What somebody asked for in this room, if anything. The
+            # room asked for English and got one English answer, and
+            # then Vietnamese again - so the request is read from the
+            # room's own record, not from the last message.
+            try:
+                from proactive import current_language, line_language
 
-                    # What somebody asked for wins. The room asked for
-                    # English, got one English answer and then
-                    # Vietnamese again, because the language was read
-                    # off the last few lines of chat rather than off
-                    # what had actually been asked for.
-                    room_language = current_language(channel_id)
-                    if not room_language:
-                        # Nobody has asked for anything, so answer in
-                        # the language the message is in. Measured on
-                        # the real room: the two do not always agree -
-                        # "😭😭 im fkin crine" was answered in Vietnamese
-                        # and "chỉ có 7.4% dc tra" in English, and a room
-                        # that gets the language of the question wrong is
-                        # being answered in the wrong language.
-                        #
-                        # The detector only speaks when it is sure of
-                        # both word lists; a Vietnamese line without
-                        # accents scores nothing and leaves the decision
-                        # exactly where it was.
-                        #
-                        # And one word is not enough signal to override
-                        # the model's own judgement. "ok" and "yes" are
-                        # English words, and a Vietnamese room that says
-                        # them would get an English answer out of a
-                        # detector counting one word. Twenty per cent of
-                        # the room's messages are a single word.
-                        if len(content.split()) > 1:
-                            room_language = line_language(content)
-                except Exception:
-                    room_language = ""
+                # What somebody asked for wins. The room asked for
+                # English, got one English answer and then
+                # Vietnamese again, because the language was read
+                # off the last few lines of chat rather than off
+                # what had actually been asked for.
+                room_language = current_language(channel_id)
+                if not room_language:
+                    # Nobody has asked for anything, so answer in
+                    # the language the message is in. Measured on
+                    # the real room: the two do not always agree -
+                    # "😭😭 im fkin crine" was answered in Vietnamese
+                    # and "chỉ có 7.4% dc tra" in English, and a room
+                    # that gets the language of the question wrong is
+                    # being answered in the wrong language.
+                    #
+                    # The detector only speaks when it is sure of
+                    # both word lists; a Vietnamese line without
+                    # accents scores nothing and leaves the decision
+                    # exactly where it was.
+                    #
+                    # And one word is not enough signal to override
+                    # the model's own judgement. "ok" and "yes" are
+                    # English words, and a Vietnamese room that says
+                    # them would get an English answer out of a
+                    # detector counting one word. Twenty per cent of
+                    # the room's messages are a single word.
+                    if len(content.split()) > 1:
+                        room_language = line_language(content)
+            except Exception:
+                room_language = ""
 
-                # The room as it was when this turn started, and how loudly
-                # somebody has asked it since. If somebody has demanded
-                # the bot while this answer was being written, the turn
-                # stops - and *how* it stops is the level, not a
-                # yes-or-no: a room that told it to stop loses the answer
-                # entirely, and a room that asked a quick question while
-                # it was mid-reply gets the short version of what it
-                # already knew.
-                started_at, _ = (LAST_DEMANDED.get(channel_id)
-                                 or (0.0, ""))
+            # The room as it was when this turn started, and how loudly
+            # somebody has asked it since. If somebody has demanded
+            # the bot while this answer was being written, the turn
+            # stops - and *how* it stops is the level, not a
+            # yes-or-no: a room that told it to stop loses the answer
+            # entirely, and a room that asked a quick question while
+            # it was mid-reply gets the short version of what it
+            # already knew.
+            started_at, _ = (LAST_DEMANDED.get(channel_id)
+                             or (0.0, ""))
 
-                def _the_room_moved_on(started_at=started_at):
-                    seen = LAST_DEMANDED.get(channel_id)
-                    if seen and seen[0] > started_at:
-                        return seen[1]
-                    return ""
+            def _the_room_moved_on(started_at=started_at):
+                seen = LAST_DEMANDED.get(channel_id)
+                if seen and seen[0] > started_at:
+                    return seen[1]
+                return ""
 
-                result = await get_nvidia_response_full(
-                    message.author.id,
-                    content,
-                    message.channel,
-                    attachments=message.attachments,
-                    scopes=scopes,
-                    write_scope=write_scope,
-                    write_scopes=plan.write,
-                    shared=shared,
-                    speaker=speaker,
-                    roster=roster,
-                    shape=decision.shape,
-                    bot_name=own_name,
-                    bot_aliases=own_aliases,
-                    news=await _read_news(),
-                    preferred_model=room_model,
-                    language=room_language,
-                    reply=fact,
-                    decides=model_decides,
-                    should_stop=_the_room_moved_on,
-                )
+            result = await get_nvidia_response_full(
+                message.author.id,
+                content,
+                message.channel,
+                attachments=message.attachments,
+                scopes=scopes,
+                write_scope=write_scope,
+                write_scopes=plan.write,
+                shared=shared,
+                speaker=speaker,
+                roster=roster,
+                shape=decision.shape,
+                bot_name=own_name,
+                bot_aliases=own_aliases,
+                news=await _read_news(),
+                preferred_model=room_model,
+                language=room_language,
+                reply=fact,
+                decides=model_decides,
+                should_stop=_the_room_moved_on,
+            )
             # The model read the room and decided this message was not for
             # it. Nothing is posted. The message stays in the room's
             # record - the turn stored it, as every message it sees is

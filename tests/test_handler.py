@@ -510,14 +510,6 @@ async def main_probe():
 
 asyncio.run(main_probe())
 
-print()
-print("=" * 70)
-print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
-if FAILED:
-    for f in FAILED:
-        print(f"  FAILED: {f}")
-    sys.exit(1)
-print("ALL GREEN")
 
 
 # ---------------------------------------------------------------------------
@@ -736,3 +728,72 @@ check_true("and the watchdog never exits the process",
            not any(line.strip().startswith("os._exit")
                    for line in inspect.getsource(
                        bot_main._watch_gateway).splitlines()))
+
+
+# ---------------------------------------------------------------------------
+# No outbound typing indicator, and sends survive a Discord REST ban.
+# ---------------------------------------------------------------------------
+_main_src = open(bot_main.__file__).read()
+check_true("there is no outbound typing context anywhere",
+           ".typing()" not in _main_src)
+check_true("the inbound typing listener still exists (detector signal)",
+           "async def on_typing" in _main_src
+           and "typing_user=typing_in" in _main_src)
+
+
+async def _check_send_retry():
+    import discord as _discord
+    import discord_utils
+
+    class _Resp:
+        status = 429
+        headers = {"Retry-After": "0"}
+
+    class _Fake429(_discord.HTTPException):
+        def __init__(self):
+            self.status = 429
+            self.response = _Resp()
+            self.retry_after = 0
+
+    class _FakeChannel:
+        def __init__(self):
+            self.calls = 0
+            self.sent = []
+
+        async def send(self, content=None, **kw):
+            self.calls += 1
+            if self.calls < 3:
+                raise _Fake429()
+            self.sent.append(content)
+            return "ok-msg"
+
+    waits = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    real_sleep = discord_utils.asyncio.sleep
+    discord_utils.asyncio.sleep = fake_sleep
+    try:
+        channel = _FakeChannel()
+        out = await discord_utils.send_long(channel, "hello room")
+        check("a send through a 429 ban is delivered, not lost",
+              (out, channel.sent), (["ok-msg"], ["hello room"]))
+        check_true("after waiting between attempts", len(waits) >= 2)
+        check_true("and the waits are the ban backoff, not a hammer",
+                   all(w >= 2 for w in waits))
+    finally:
+        discord_utils.asyncio.sleep = real_sleep
+
+
+asyncio.run(_check_send_retry())
+
+
+print()
+print("=" * 70)
+print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
+if FAILED:
+    for f in FAILED:
+        print(f"  FAILED: {f}")
+    sys.exit(1)
+print("ALL GREEN")
