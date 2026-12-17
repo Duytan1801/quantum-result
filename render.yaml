@@ -27,6 +27,12 @@ services:
       # silent, and silent is the failure nobody notices. No cap, no quiet
       # hours, two minutes of silence is enough, a line every ten minutes
       # at most, and nothing is off for being a day old.
+      # The typing indicator while a reply is being written: one
+      # trigger_typing() every 8 seconds from a guarded task of its own,
+      # never a context manager around the reply, and never while the
+      # process knows Discord is backing it off. Zero turns it off.
+      - key: OUTBOUND_TYPING
+        value: "1"
       - key: PROACTIVE_ENABLED
         value: "1"
       - key: PROACTIVE_TICK_SECONDS
@@ -116,6 +122,12 @@ services:
       - key: DAYTONA_API_KEY
         sync: false
       - key: LANGSEARCH_API_KEY
+        sync: false
+      # The key for the hosted page reader (webscrapermcp.com): web_fetch
+      # reads a page in full, web_links maps a site. Search without it
+      # stays working - the tools say plainly when the key or the credits
+      # are missing rather than failing silently.
+      - key: WEB_SCRAPER_API_KEY
         sync: false
       - key: WOLFRAM_APP_ID
         sync: false

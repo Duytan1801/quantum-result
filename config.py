@@ -104,6 +104,16 @@ DAYTONA_API_KEY = os.getenv("DAYTONA_API_KEY")
 DAYTONA_API_URL = os.getenv("DAYTONA_API_URL", "https://app.daytona.io/api")
 
 LANGSEARCH_API_URL = os.getenv("LANGSEARCH_API_URL", "https://api.langsearch.com/v1/web-search")
+
+# The hosted page reader the bot calls to read a page in full and to map
+# a site (webscrapermcp.com). Search finds the page; this reads it. It
+# carries its own key because the alternative - a browser farm in this
+# process - is not a thing Render's free tier is for. Every answer is
+# bounded and cached, and the credits are finite, so the tools say so
+# plainly when they run out.
+WEB_SCRAPER_API_KEY = os.getenv("WEB_SCRAPER_API_KEY", "").strip()
+WEB_SCRAPER_API_URL = os.getenv(
+    "WEB_SCRAPER_API_URL", "https://webscrapermcp.com/api").rstrip("/")
 LANGSEARCH_API_KEY = os.getenv("LANGSEARCH_API_KEY")
 
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
@@ -215,6 +225,14 @@ PROACTIVE_ENABLED = (os.getenv("PROACTIVE_ENABLED", "1").strip().lower()
 
 # How often the bot looks for a moment to speak. This is a check, not a
 # schedule: most of these checks end in silence.
+# The outbound typing indicator while a reply is being written.
+#
+# It was deleted once - see discord_utils.typing_while for what it cost
+# and why it is safe now - so it has a switch. Zero turns the indicator
+# off without a deploy; one is the normal state.
+OUTBOUND_TYPING = os.getenv("OUTBOUND_TYPING", "1").strip().lower() \
+    not in ("0", "false", "no", "")
+
 PROACTIVE_TICK_SECONDS = int(os.getenv("PROACTIVE_TICK_SECONDS", "60"))
 
 # The shortest gap between two unprompted messages in one channel.

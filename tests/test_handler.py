@@ -88,6 +88,10 @@ class FakeChannel:
         self.id = CHANNEL_ID
         self.history_items = []
         self.sent = []
+        self.typing_calls = 0
+
+    async def trigger_typing(self):
+        self.typing_calls += 1
 
     def history(self, limit=50):
         async def gen():
@@ -226,6 +230,11 @@ async def main_probe():
     check("the agent was called", len(AGENT_CALLS), 1)
     check("the shape reached the agent", AGENT_CALLS[0].get("shape"), "deep")
     check("the reply was sent", len(message.channel.sent), 1)
+    # The typing indicator runs around the generation, so by the time the
+    # reply has been sent it has already beaten. See discord_utils.typing_while.
+    check_true(f"the room was told an answer was being written "
+               f"(beats={message.channel.typing_calls})",
+               message.channel.typing_calls >= 1)
     check_true("the shared scope was used",
                AGENT_CALLS[0].get("write_scope") == f"channel:{CHANNEL_ID}")
     check_true("the person's own scope is read as well",
@@ -572,19 +581,34 @@ async def _check_jobs():
     import jobs
     import proactive
 
-    check("a job waits an hour by default", int(jobs.JOB_QUIET_SECONDS), 3600)
+    # "do all the job as is, dont have to wait an hour" - the room asked
+    # for the agent to spin right away, so zero is the default now. The
+    # hour is still there as a switch, and it is tested below the same way.
+    check("a job spins right away by default", int(jobs.JOB_QUIET_SECONDS), 0)
 
     state = proactive.state_for(ch := "1569657875368902666")
     state.last_human = __import__("time").time() - 600      # 10 minutes ago
     quiet, why = await jobs._room_is_quiet(FakeChannel())
-    check_true("the room talking means the job waits", not quiet)
-    check_true("and it says how long ago somebody spoke",
-               "minutes ago" in why)
+    check_true("the room talking does not stop the job now", quiet)
+    check_true("and it says why it is allowed", "right away" in why)
 
-    state.last_human = __import__("time").time() - 7200     # two hours ago
-    quiet, why = await jobs._room_is_quiet(FakeChannel())
-    check_true("a quiet room lets the job run", quiet)
-    check_true("and it says how quiet", "quiet for" in why)
+    # With the hour-long wait switched on, the original rule applies.
+    real_wait = jobs.JOB_QUIET_SECONDS
+    jobs.JOB_QUIET_SECONDS = 3600.0
+    try:
+        state.last_human = __import__("time").time() - 600      # 10 minutes
+        quiet, why = await jobs._room_is_quiet(FakeChannel())
+        check_true("with the hour on, the room talking means it waits",
+                   not quiet)
+        check_true("and it says how long ago somebody spoke",
+                   "minutes ago" in why)
+
+        state.last_human = __import__("time").time() - 7200     # two hours
+        quiet, why = await jobs._room_is_quiet(FakeChannel())
+        check_true("with the hour on, a quiet room lets the job run", quiet)
+        check_true("and it says how quiet", "quiet for" in why)
+    finally:
+        jobs.JOB_QUIET_SECONDS = real_wait
 
     proactive.state_for(ch).last_human = 0.0
     quiet, why = await jobs._room_is_quiet(FakeChannel())
@@ -731,14 +755,110 @@ check_true("and the watchdog never exits the process",
 
 
 # ---------------------------------------------------------------------------
-# No outbound typing indicator, and sends survive a Discord REST ban.
+# The outbound typing indicator - in the shape that cannot abort a reply.
 # ---------------------------------------------------------------------------
 _main_src = open(bot_main.__file__).read()
-check_true("there is no outbound typing context anywhere",
+check_true("it is never the .typing() context manager again",
            ".typing()" not in _main_src)
+check_true("the answer is typed while it is written",
+           "async with typing_while(message.channel)" in _main_src)
+check_true("and so is the moment the bot speaks unprompted",
+           "async with typing_while(channel)" in
+           open(os.path.join(os.path.dirname(bot_main.__file__),
+                             "proactive.py")).read())
 check_true("the inbound typing listener still exists (detector signal)",
            "async def on_typing" in _main_src
            and "typing_user=typing_in" in _main_src)
+
+
+async def _check_typing_while():
+    import discord_utils
+
+    calls = []
+
+    class FakeTypingChannel:
+        id = "typing-test"
+
+        async def trigger_typing(self):
+            calls.append(time.time())
+
+    async def _run(sleep_for: float):
+        async with discord_utils.typing_while(FakeTypingChannel()):
+            await asyncio.sleep(sleep_for)
+
+    real_interval = discord_utils.TYPING_INTERVAL
+    discord_utils.TYPING_INTERVAL = 0.05       # do not wait 8 real seconds
+    try:
+        before = len(calls)
+        await _run(0.2)
+        after_exit = len(calls)
+        await asyncio.sleep(0.15)               # would be more beats
+    finally:
+        discord_utils.TYPING_INTERVAL = real_interval
+
+    check_true(f"it types as soon as the reply starts (beats={after_exit})",
+               after_exit >= 3)
+    check_true("and it stops the moment the reply is done",
+               len(calls) == after_exit)
+
+    # A channel that refuses the typing call must not take the reply with
+    # it - that is the whole point of the guard.
+    class AngryChannel:
+        id = "angry"
+
+        async def trigger_typing(self):
+            raise RuntimeError("discord said no")
+
+    async def _angry():
+        async with discord_utils.typing_while(AngryChannel()):
+            await asyncio.sleep(0.05)
+        return "the reply survived"
+
+    check("a refused typing call never reaches the reply",
+          await _angry(), "the reply survived")
+
+    # And during a Discord REST ban there is no typing at all: every POST
+    # is another invalid request against the banned endpoint.
+    import discord_utils as _du
+
+    _du._REST_UNTIL = time.monotonic() + 600      # "banned" for 10 minutes
+    try:
+        check_true("no typing while Discord is backing this process off",
+                   not _du.typing_wanted())
+
+        banned_calls = []
+
+        class BannedChannel:
+            id = "banned"
+
+            async def trigger_typing(self):
+                banned_calls.append(1)
+
+        async def _banned():
+            async with _du.typing_while(BannedChannel()):
+                await asyncio.sleep(0.05)
+
+        await _banned()
+        check("and not a single typing POST is made during the ban",
+              len(banned_calls), 0)
+    finally:
+        _du._REST_UNTIL = 0.0
+
+    # ...and the switch is a switch.
+    import config as _config
+
+    real = _config.OUTBOUND_TYPING
+    _config.OUTBOUND_TYPING = False
+    try:
+        check_true("OUTBOUND_TYPING=0 turns the indicator off",
+                   not _du.typing_wanted())
+    finally:
+        _config.OUTBOUND_TYPING = real
+
+    print("  ok   the typing indicator beats, stops, guards and abstains")
+
+
+asyncio.run(_check_typing_while())
 
 
 async def _check_send_retry():

@@ -329,11 +329,13 @@ def _same_topic(a: str, b: str) -> bool:
 
 
 # How long the room has to be quiet before a background job is allowed to
-# run. The rule the room asked for: when somebody asks, the conversation is
-# the job - a background agent must not compete with a person for the bot's
-# attention. It waits until the room has been quiet for an hour and then
-# works, and it is abandoned if the room comes back.
-JOB_QUIET_SECONDS = float(os.getenv("JOB_QUIET_SECONDS", "3600"))
+# run. Zero - the default, at the room's instruction of 2026-12-17 - means
+# the job spins right away: "do all the job as is, dont have to wait an
+# hour". The hour-long wait is still there for anybody who wants it, as an
+# env var, because the original rule was the room's own ("after everyone
+# is done and no one talking for like an hour, start working background
+# job") and it is a switch, not a law.
+JOB_QUIET_SECONDS = float(os.getenv("JOB_QUIET_SECONDS", "0"))
 
 
 async def _room_is_quiet(channel) -> tuple[bool, str]:
@@ -353,6 +355,8 @@ async def _room_is_quiet(channel) -> tuple[bool, str]:
         return True, "nobody has spoken in this room"
     waited = time.time() - idle
     if waited >= JOB_QUIET_SECONDS:
+        if int(JOB_QUIET_SECONDS) <= 0:
+            return True, "jobs start right away"
         return True, f"quiet for {int(waited // 60)} minutes"
     return False, (f"somebody spoke {int(waited // 60)} minutes ago - a "
                    f"background job waits for {int(JOB_QUIET_SECONDS // 60)}")
@@ -380,11 +384,9 @@ async def start_agent_task(agent_name: str, topic: str, channel=None,
     quiet, why = await _room_is_quiet(channel)
     if not quiet:
         return (
-            f"Background job not started - {why} minutes of quiet first. "
-            f"The room is talking, so I am staying in the conversation "
-            f"instead of running a background agent. It will run itself "
-            f"once the room has been quiet for "
-            f"{int(JOB_QUIET_SECONDS // 60)} minutes."
+            f"Background job not started - {why}. The room is talking, so I "
+            f"am staying in the conversation instead of running a background "
+            f"agent."
         )
 
     # Two jobs doing the same work at once is wasted compute and a doubled

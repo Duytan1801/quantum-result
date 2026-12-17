@@ -19,7 +19,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 from agent import get_nvidia_response_full
-from discord_utils import send_long
+from discord_utils import send_long, typing_while
 from agents import AGENTS, get_agent
 from jobs import cancel_job, job_label, list_jobs, start_agent_task
 import people as people_registry
@@ -37,7 +37,7 @@ from scopes import scope_plan
 import schedule as schedule_module
 from config import (ANSWER_RETRY_ATTEMPTS, ANSWER_RETRY_DELAY,
                     MODEL_DECIDES, NEWS_CHANNEL_ID, NEWS_CHANNEL_IDS,
-                    NEWS_MAX_AGE_HOURS,
+                    NEWS_MAX_AGE_HOURS, OUTBOUND_TYPING,
                     is_detached)
 import config
 from sandbox import run_code_in_sandbox
@@ -2945,27 +2945,30 @@ async def on_message(message):
                     return seen[1]
                 return ""
 
-            result = await get_nvidia_response_full(
-                message.author.id,
-                content,
-                message.channel,
-                attachments=message.attachments,
-                scopes=scopes,
-                write_scope=write_scope,
-                write_scopes=plan.write,
-                shared=shared,
-                speaker=speaker,
-                roster=roster,
-                shape=decision.shape,
-                bot_name=own_name,
-                bot_aliases=own_aliases,
-                news=await _read_news(),
-                preferred_model=room_model,
-                language=room_language,
-                reply=fact,
-                decides=model_decides,
-                should_stop=_the_room_moved_on,
-            )
+            # The person is told the answer is being written, in the one
+            # shape that cannot abort it: see discord_utils.typing_while.
+            async with typing_while(message.channel):
+                result = await get_nvidia_response_full(
+                    message.author.id,
+                    content,
+                    message.channel,
+                    attachments=message.attachments,
+                    scopes=scopes,
+                    write_scope=write_scope,
+                    write_scopes=plan.write,
+                    shared=shared,
+                    speaker=speaker,
+                    roster=roster,
+                    shape=decision.shape,
+                    bot_name=own_name,
+                    bot_aliases=own_aliases,
+                    news=await _read_news(),
+                    preferred_model=room_model,
+                    language=room_language,
+                    reply=fact,
+                    decides=model_decides,
+                    should_stop=_the_room_moved_on,
+                )
             # The model read the room and decided this message was not for
             # it. Nothing is posted. The message stays in the room's
             # record - the turn stored it, as every message it sees is

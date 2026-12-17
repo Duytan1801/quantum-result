@@ -2199,7 +2199,12 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
             return "it repeats what was already said"
         return ""
 
-    text = await _write(target, found_text=found)
+    # The room is told a moment is being written, in the shape that
+    # cannot abort it - see discord_utils.typing_while.
+    from discord_utils import typing_while
+
+    async with typing_while(channel):
+        text = await _write(target, found_text=found)
     if not text:
         print(f"proactive: no line came back in {channel_id}")
         note_decision(channel_id, f"dropped - no line came back "

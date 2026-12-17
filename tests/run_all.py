@@ -29,6 +29,7 @@ QUICK = [
     "regress.py",
     "test_guard.py",
     "test_cache.py",
+    "test_tools.py",
     "test_handler.py",
     "test_addresses.py",
     "test_detached.py",

@@ -12,6 +12,8 @@ from cache import CACHES, normalize_key
 from config import (
     LANGSEARCH_API_KEY,
     LANGSEARCH_API_URL,
+    WEB_SCRAPER_API_KEY,
+    WEB_SCRAPER_API_URL,
     WOLFRAM_APP_ID,
     WOLFRAM_API_URL,
 )
@@ -193,6 +195,163 @@ async def web_search(query: str, count: int = 5, freshness: str = "noLimit",
 
     result = "\n\n".join(lines)
     CACHES.put("web_search", key, result)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Reading a page, and mapping a site
+# ---------------------------------------------------------------------------
+# Search finds the page. This reads it. The bot used to hand the model
+# search snippets alone - 3000 characters of the top of a page - and a
+# research question that needed the third section of the fourth result
+# had no way to reach it. `web_fetch` reads any page as clean Markdown;
+# `web_links` maps a site so the model can follow the pages that matter
+# instead of guessing at URLs.
+#
+# It is a hosted service (webscrapermcp.com) with its own key, because
+# running a browser farm in this process was never an option on Render.
+# Every answer is bounded and cached: a page read twice in a quarter of
+# an hour is one call, not two, and the credits are finite.
+
+# How much of a page reaches the model. A whole book in one tool result
+# pushes the room out of the context window, and the model stops reading
+# before it reaches the end anyway.
+PAGE_TEXT_LIMIT = 12000
+LINKS_LIMIT = 30
+
+
+async def _scraper_get(tool: str, params: dict) -> dict:
+    """One call to the scraper's REST API. Errors come back as text."""
+    if not WEB_SCRAPER_API_KEY:
+        return {"error": "web scraper key not configured "
+                         "(WEB_SCRAPER_API_KEY)"}
+    url = f"{WEB_SCRAPER_API_URL}/{tool}"
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        try:
+            resp = await client.get(
+                url,
+                params=params,
+                headers={"Authorization": f"Bearer {WEB_SCRAPER_API_KEY}"},
+            )
+            if resp.status_code == 402:
+                return {"error": "web scraper is out of credits - it says to "
+                                 "top up at webscrapermcp.com/pricing"}
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as exc:
+            return {"error": f"web scraper error: {exc}"}
+
+
+def _unwrap(data) -> dict:
+    """The answer lives in `data`; hold the rest of the envelope lightly."""
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        return data["data"]
+    return data if isinstance(data, dict) else {}
+
+
+async def web_fetch(url: str) -> str:
+    """Read a public web page as Markdown, with its title and links.
+
+    Use it after a search has found the page, when the answer needs the
+    page itself rather than the top of it. Links in the page are listed
+    at the end so a follow-up read can pick one without searching again.
+    """
+    if not url or not url.strip():
+        return "Error: no URL given."
+    url = url.strip()
+    key = f"fetch|{normalize_key(url)}"
+    cached = CACHES.get("web_fetch", key)
+    if cached is not None:
+        return cached
+
+    payload = await _scraper_get("web_fetch", {"url": url})
+    if payload.get("error"):
+        return f"Error: {payload['error']}"
+    page = _unwrap(payload)
+
+    text = (page.get("text") or page.get("markdown") or "").strip()
+    if not text:
+        return (f"Error: nothing readable came back from {url}"
+                f"{'' if not page else ' - the page may need a sign-in'}")
+
+    title = (page.get("title") or "").strip()
+    description = (page.get("description") or "").strip()
+    out = []
+    if title:
+        out.append(f"# {title}")
+    out.append(url)
+    if description:
+        out.append(description)
+    out.append("")
+    if len(text) > PAGE_TEXT_LIMIT:
+        out.append(text[:PAGE_TEXT_LIMIT].rstrip())
+        out.append(f"... [the page continues - {len(text)} characters "
+                   f"in total, {PAGE_TEXT_LIMIT} shown]")
+    else:
+        out.append(text)
+
+    links = page.get("links") or []
+    if links:
+        out.append("")
+        out.append("## Links on this page")
+        for link in links[:LINKS_LIMIT]:
+            if isinstance(link, dict):
+                out.append(f"- {link.get('text') or link.get('title') or ''} "
+                           f"{link.get('url') or ''}".rstrip())
+            else:
+                out.append(f"- {link}")
+        if len(links) > LINKS_LIMIT:
+            out.append(f"- ... and {len(links) - LINKS_LIMIT} more")
+
+    result = "\n".join(out).strip()
+    CACHES.put("web_fetch", key, result)
+    return result
+
+
+async def web_links(url: str, same_site: bool = True,
+                    limit: int = 25) -> str:
+    """List the links of a page, with the titles of the pages they lead to.
+
+    Use it to map a site before reading several of its pages: the
+    documentation of a thing, the pages of a story, the results of a
+    table of contents - so the second read is the page that matters
+    rather than the first one that was guessed at.
+    """
+    if not url or not url.strip():
+        return "Error: no URL given."
+    url = url.strip()
+    limit = min(max(int(limit or 25), 1), 50)
+    key = f"links|{normalize_key(url)}|{int(bool(same_site))}|{limit}"
+    cached = CACHES.get("web_links", key)
+    if cached is not None:
+        return cached
+
+    payload = await _scraper_get("web_links", {
+        "url": url, "same_site": str(bool(same_site)).lower(), "limit": limit,
+    })
+    if payload.get("error"):
+        return f"Error: {payload['error']}"
+    page = _unwrap(payload)
+
+    links = page.get("links") or []
+    if not links:
+        return f"No links found on {url}."
+
+    out = [f"Links from {url}:"]
+    for link in links:
+        if isinstance(link, dict):
+            title = (link.get("title") or link.get("text") or "").strip()
+            href = (link.get("url") or "").strip()
+            if href:
+                out.append(f"- {title or href}\n  {href}")
+        else:
+            out.append(f"- {link}")
+    trimmed = page.get("trimmed")
+    if trimmed:
+        out.append(f"(the list was shortened: {trimmed})")
+
+    result = "\n".join(out)
+    CACHES.put("web_links", key, result)
     return result
 
 
@@ -731,6 +890,36 @@ TOOLS = [
                     "freshness": {"type": "string", "description": "Time filter: 'noLimit' (default), 'oneDay', 'oneWeek', 'oneMonth', 'oneYear', or a date range 'YYYY-MM-DD..YYYY-MM-DD'", "default": "noLimit"},
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_fetch",
+            "description": "Read one public web page in full, as clean Markdown with its title, description and the links on it. Use it when a search result is not enough and the answer needs the page itself - a document, an article, a spec, a price page, a forum thread. Takes the page's URL.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "The full http(s) URL of the page to read"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_links",
+            "description": "List the links on a page, with the titles of the pages they lead to, across up to 4 pages of the same site. Use it to map a site before reading several of its pages - documentation, a series of articles, a table of contents - so the second read is the page that matters.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "The full http(s) URL of the page to start from"},
+                    "same_site": {"type": "boolean", "description": "Only links on the same site (default true)"},
+                    "limit": {"type": "integer", "description": "How many links to return (default 25, max 50)"},
+                },
+                "required": ["url"],
             },
         },
     },

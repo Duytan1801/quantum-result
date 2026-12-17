@@ -5,6 +5,7 @@ import os
 import time
 import shutil
 import tempfile
+from contextlib import asynccontextmanager, suppress
 
 from people import address_mentions, neutralise_mass_mentions
 
@@ -220,6 +221,79 @@ async def _send(target, content=None, **kwargs):
     if hasattr(target, "send"):
         return await target.send(content, **kwargs)
     return await target.channel.send(content, **kwargs)
+
+
+# The typing indicator while a reply is being written.
+#
+# It was deleted once, and rightly: `async with channel.typing()` runs a
+# loop inside a context manager, and when the turn it wrapped was
+# cancelled - as a turn is when the room moves on - the loop's own call
+# could raise, and the answer died with it. During Discord's Cloudflare
+# ban on 2026-12-16, four replies in thirteen seconds each died on a 429,
+# and every typing POST is one more request against that same banned
+# endpoint.
+#
+# So it is back in the shape that cannot do that: one `trigger_typing()`
+# per eight seconds from a task of its own, never a context manager
+# wrapped around the reply, every call guarded, and the task cancelled
+# the moment the reply starts being sent. It does not run at all while
+# this process knows Discord is backing it off, it cannot raise into the
+# reply, and it is one switch (`OUTBOUND_TYPING`) away from off.
+TYPING_INTERVAL = 8.0
+
+
+def typing_wanted() -> bool:
+    """Is a typing indicator safe to make right now?"""
+    try:
+        from config import OUTBOUND_TYPING
+    except Exception:
+        OUTBOUND_TYPING = True
+    if not OUTBOUND_TYPING:
+        return False
+    try:
+        return rest_cooldown() <= 0
+    except Exception:
+        return True
+
+
+async def _typing_beat(channel) -> bool:
+    """One guarded typing call. False means the indicator must stop."""
+    try:
+        await channel.trigger_typing()
+        return True
+    except Exception as exc:
+        print(f"typing indicator stopped in "
+              f"{getattr(channel, 'id', '?')}: {exc}")
+        return False
+
+
+@asynccontextmanager
+async def typing_while(channel):
+    """Type while the model writes, and stop the instant it has.
+
+    The indicator outliving the reply becomes the reply's problem, so
+    the task is cancelled in this `finally` - before a single message is
+    sent. Nothing in here can raise into the reply it decorates.
+    """
+    task = None
+    if typing_wanted() and await _typing_beat(channel):
+
+        async def _beat_loop() -> None:
+            while True:
+                await asyncio.sleep(TYPING_INTERVAL)
+                if not typing_wanted():
+                    return
+                if not await _typing_beat(channel):
+                    return
+
+        task = asyncio.create_task(_beat_loop())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
 
 
 # When Discord's REST API last told this process to back off, and until when.

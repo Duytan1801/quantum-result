@@ -56,6 +56,8 @@ from tools import (
     read_pdf,
     search_papers,
     verify_claims,
+    web_fetch,
+    web_links,
     web_search,
     wolfram_alpha,
     write_file,
@@ -71,6 +73,8 @@ STATUS_LABELS = {
     "code": "💻 Running code...",
     "wolfram_alpha": "🧮 Computing...",
     "web_search": "🔍 Searching the web...",
+    "web_fetch": "📖 Reading the page...",
+    "web_links": "🗺️ Mapping the site...",
     "search_papers": "📚 Searching academic papers...",
     "paper_details": "📚 Looking up the paper...",
     "read_pdf": "📄 Reading the PDF...",
@@ -422,6 +426,14 @@ async def _run_tool(name: str, args: dict, channel=None, user_id=None) -> str:
             args.get("query", ""),
             args.get("count", 5),
             args.get("freshness", "noLimit"),
+        )
+    if name == "web_fetch":
+        return await web_fetch(args.get("url", ""))
+    if name == "web_links":
+        return await web_links(
+            args.get("url", ""),
+            bool(args.get("same_site", True)),
+            int(args.get("limit") or 25),
         )
     if name == "read_file":
         return await read_file(args.get("file_path", ""))

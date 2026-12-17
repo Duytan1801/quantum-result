@@ -2464,6 +2464,54 @@ is what the supervisor and this send path now do.
 Verified with a fake client: a send that 429s twice is delivered on the
 third attempt, and no `.typing()` call remains in `main.py`.
 
+### The typing indicator is back, in the shape that cannot abort a reply
+
+It was deleted once, and rightly: `async with channel.typing()` runs a loop
+inside a context manager, and when the turn it wrapped was cancelled - as a
+turn is when the room moves on - the loop's own call could raise, and the
+answer died with it. During Discord's Cloudflare ban on 2026-12-16, four
+replies in thirteen seconds each died on a 429, and every typing POST is one
+more request against that same banned endpoint.
+
+So it is back as `discord_utils.typing_while`: one `trigger_typing()` per
+eight seconds from a task of its own, never a context manager around the
+reply, every call guarded, and the task cancelled in its `finally` - before a
+single message is sent. It does not run at all while the process knows
+Discord is backing it off (`rest_cooldown()`), and `OUTBOUND_TYPING=0` turns
+it off without a deploy. The moment the bot speaks unprompted is typed the
+same way, so the room is not left watching a silent channel while the
+sentence is being written.
+
+Behavioural tests, not just pins: the beats start on enter, stop the instant
+the reply is done, a refused typing call never reaches the reply, not a
+single POST is made during a ban, and the switch is a switch. 97/97 in
+`test_handler.py`.
+
+### And a background job starts right away
+
+`JOB_QUIET_SECONDS` was 3600 - the room's own old rule ("after everyone is
+done and no one talking for like an hour, start working background job").
+The new instruction is the opposite: "do all the job as is, dont have to
+wait an hour". So zero is the default now and `start_agent_task` spins
+immediately; the hour is still there as an env var for anybody who wants
+the quiet-window behaviour back, and the wait path is tested with the
+switch on rather than deleted.
+
+### The model can read a page now, not just a snippet
+
+Search used to hand the model 3000 characters of the top of a page. The bot
+has two new tools from the hosted Web Scraper MCP
+(webscrapermcp.com): **`web_fetch`** reads one public page in full as clean
+Markdown with its title, description and links; **`web_links`** maps a site
+(up to four pages) so the second read is the page that matters rather than
+the first URL that was guessed at. Answers are bounded at 12000 characters
+and cached for a quarter of an hour - the credits are finite, so a page read
+twice is one call - and the tools say plainly when the key or the credits
+are missing. `WEB_SCRAPER_API_KEY` is in `render.yaml` as a secret, the
+prompt teaches the model when a snippet is not enough, and 20/20 offline
+checks in `tests/test_tools.py` cover the formatting, the bound, the cache,
+the failures and the routing.
+
 ### And one return path had seven values where five were expected
 
 The tick error that kept appearing in the logs — `too many values to unpack
