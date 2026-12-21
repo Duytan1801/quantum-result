@@ -154,19 +154,12 @@ async def main():
 
 
 async def clean_up():
-    import urllib.parse
-    import urllib.request
+    from storage import execute, query
 
-    url = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/conversation_history"
-    key = os.environ["SUPABASE_KEY"]
-    query = urllib.parse.urlencode({"user_id": "eq." + SCOPE})
-    request = urllib.request.Request(f"{url}?{query}", method="DELETE")
-    request.add_header("apikey", key)
-    request.add_header("Authorization", f"Bearer {key}")
-    request.add_header("Prefer", "return=representation")
-    with urllib.request.urlopen(request) as response:
-        gone = json.loads(response.read().decode())
-    print(f"\nremoved the {len(gone)} scratch rows")
+    rows = query("SELECT id FROM conversation_history WHERE user_id = ?",
+                 (SCOPE,))
+    execute("DELETE FROM conversation_history WHERE user_id = ?", (SCOPE,))
+    print(f"\nremoved the {len(rows)} scratch rows")
 
 
 asyncio.run(main())

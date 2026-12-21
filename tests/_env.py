@@ -105,6 +105,65 @@ def isolate_room_record() -> None:
     catchup.ALLOW_WRITES = False
 
 
+async def seed_history(scope: str, count: int = 1, base: float = 1794000000.0):
+    """Put ``count`` rows into a scope of the scratch store.
+
+    A few suites read the store the way the live bot does - the room
+    read whole, the scopes that exist, the detached room's read list -
+    and used to get that from the live record. They have their own rows
+    now: the same shape, a fraction of the size, and nothing a test
+    writes can reach the room's real memory.
+    """
+    import storage
+
+    for i in range(count):
+        await storage.db_add_message_at(
+            scope, "user", f"seed line {i} in {scope}",
+            created_at=base + i * 60)
+
+
+async def seed_impression_note(scope: str = "1499211380052721684"):
+    """One note about Jade in the scratch store, for the impressions.
+
+    The note's text decides whether `build_impressions` counts it as an
+    impression at all (a person marker, the person's name); the phrases
+    the test checks ride in with the header the function prepends.
+    """
+    import storage
+
+    stamp = storage._stamp()
+    storage.execute(
+        "INSERT INTO memories (user_id, kind, content, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (scope, "relationship",
+         "jade_m8 likes it gentle and warm; be warm and gentle with her, "
+         "and never name the relationship out loud",
+         stamp, stamp))
+
+
 load_dotenv()
+
+# The tests must never write the live database. Give them a scratch
+# SQLite file of their own. run_all.py sets DATABASE_PATH per test into
+# its scratch directory; this is the fallback for a test run on its
+# own, so each process (each test is its own subprocess) gets a file
+# named after its pid. To run a probe against the live database
+# instead, export DATABASE_PATH= (empty) with the Turso vars set -
+# setdefault leaves an explicitly empty value alone, and storage.py
+# then uses the hosted database.
+import tempfile
+
+os.environ.setdefault(
+    "DATABASE_PATH",
+    os.path.join(tempfile.gettempdir(), f"bot-test-{os.getpid()}.db"))
+
+# The testing model is Qwen4 (qwen/qwen4-35b-a3b on the NVIDIA endpoint,
+# verified live against /v1/models): a 35B MoE with 3B active per token,
+# so live tests and detector experiments run several times faster than
+# on the production default. Production is untouched - config.py still
+# defaults NVIDIA_MODEL to Super VL; this only changes what a test
+# process picks up, and only when NVIDIA_MODEL is not already set.
+os.environ.setdefault("NVIDIA_MODEL", "qwen/qwen4-35b-a3b")
+
 isolate_proactive_state()
 isolate_room_record()

@@ -16,7 +16,7 @@ from _env import ROOT, need  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
-need("SUPABASE_KEY")
+need()
 
 
 from cache import CACHES, TTLCache  # noqa: E402

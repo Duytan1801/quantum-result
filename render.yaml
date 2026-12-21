@@ -115,9 +115,13 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: llama-3.3-70b-versatile
-      - key: SUPABASE_URL
+      # The database. Turso's free tier: 5 GB, 500M rows read and 10M
+      # rows written a month, no card, no pause, no compute quota the
+      # schedule tick (every 20s) and the proactive tick (every 60s)
+      # could burn through. TURSO_AUTH_TOKEN is the secret.
+      - key: TURSO_DATABASE_URL
         sync: false
-      - key: SUPABASE_KEY
+      - key: TURSO_AUTH_TOKEN
         sync: false
       - key: DAYTONA_API_KEY
         sync: false

@@ -28,7 +28,7 @@ from _env import ROOT, need  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
-need("SUPABASE_KEY", "NVIDIA_API_KEY")
+need("NVIDIA_API_KEY")
 
 
 from config import is_detached  # noqa: E402
@@ -68,6 +68,12 @@ async def main():
     print("=" * 70)
     print("THE DETACHED ROOM")
     print("=" * 70)
+
+    from _env import seed_history
+
+    await seed_history(f"channel:{MODEL}")
+    await seed_history(DAMIAN)
+    await seed_history(JADE)
 
     check_true("#secrets is detached", is_detached(SECRETS))
     check_true("#model is not detached", not is_detached(MODEL))

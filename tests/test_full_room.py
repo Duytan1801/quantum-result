@@ -185,6 +185,11 @@ async def test_the_room_is_read_whole():
     # its own time put back on it. So the id and the timestamp disagree,
     # and a room handed over in id order comes out with the answer
     # before the question.
+    from _env import seed_history
+
+    await seed_history("channel:1569657875368902666", count=150)
+    await seed_history("1499211380052721684", count=5)
+
     rows = await db_get_history_all(["channel:1569657875368902666"])
     check_true("the room came back", len(rows) > 100)
     times = [str(row.get("created_at") or "") for row in rows]

@@ -66,8 +66,16 @@ def run(name):
     print("#" * 70)
     scratch = os.path.join(SCRATCH, name.replace(".py", ""))
     os.makedirs(scratch, exist_ok=True)
+    # Every test gets a scratch database of its own, so no test can ever
+    # write the live record - and a fresh one each run, so a test never
+    # sees another run's leftovers. See tests/_env.py for the fallback
+    # when a test is run on its own.
+    env = dict(os.environ)
+    env["DATABASE_PATH"] = os.path.join(scratch, "test.db")
+    # The testing model: Qwen4, for speed. See tests/_env.py.
+    env.setdefault("NVIDIA_MODEL", "qwen/qwen4-35b-a3b")
     result = subprocess.run([sys.executable, os.path.join(HERE, name)],
-                            cwd=scratch)
+                            cwd=scratch, env=env)
     return result.returncode == 0
 
 

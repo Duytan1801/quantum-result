@@ -11,8 +11,7 @@ import asyncio
 import os
 import sys
 
-os.environ.setdefault("SUPABASE_URL", "")
-os.environ.setdefault("SUPABASE_KEY", "")
+os.environ.setdefault("DATABASE_PATH", "")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -29,30 +28,28 @@ def rule(title):
 
 
 async def main():
-    from storage import supabase
+    from storage import execute, query
 
     rule("1. the schema")
     try:
-        rows = (supabase.table("memories")
-                .select("id,user_id,kind,content,embed_model,embed_dim,"
-                        "source,created_at,use_count,last_used_at")
-                .limit(1).execute().data or [])
+        rows = query(
+            "SELECT id, user_id, kind, content, embed_model, embed_dim, "
+            "source, created_at, use_count, last_used_at "
+            "FROM memories LIMIT 1")
     except Exception as exc:
         print(f"  [FAIL] the memories table is not there: {exc}")
-        print("\n  Run supabase_memory.sql in the Supabase SQL editor:")
-        print("  Dashboard -> SQL Editor -> New query -> paste -> Run")
+        print("\n  The table is created on first use (storage.py). Check that")
+        print("  the database is configured and reachable.")
         return 1
     check("the memories table exists", True)
 
     import memory
 
-    total = (supabase.table("memories")
-             .select("id", count="exact").limit(1).execute())
-    count = getattr(total, "count", None) or len(total.data or [])
+    count_rows = query("SELECT id FROM memories")
+    count = len(count_rows)
     print(f"  stored memories: {count}")
 
-    models = (supabase.table("memories")
-              .select("embed_model").limit(1000).execute().data or [])
+    models = query("SELECT embed_model FROM memories LIMIT 1000")
     used = sorted({m.get("embed_model") for m in models if m.get("embed_model")})
     check("the embedding model is recorded on every row",
           used == [memory.EMBED_MODEL] if models else True, used)
@@ -61,24 +58,19 @@ async def main():
 
     rule("2. the search function")
     try:
-        res = supabase.rpc("match_memories", {
-            "p_user_id": "verify-probe",
-            "p_embedding": "[" + ",".join(["0.1"] * memory.EMBED_DIM) + "]",
-            "p_match_count": 1,
-            "p_model": memory.EMBED_MODEL,
-            "p_recency_weight": 0.15,
-            "p_half_life_days": 90,
-            "p_dedupe_distance": 0.25,
-        }).execute()
-        check("match_memories is callable", True)
+        # The search is now computed in Python (memory._match_memories),
+        # not by a SQL function. Probe it with a zero vector.
+        probe = "[" + ",".join(["0.1"] * memory.EMBED_DIM) + "]"
+        res = memory._match_memories("verify-probe", probe, 1, memory.EMBED_MODEL)
+        check("the memory search is callable", True)
     except Exception as exc:
-        check("match_memories is callable", False, exc)
+        check("the memory search is callable", False, exc)
 
     rule("3. store and find it again by meaning")
     marker = "The verification marker is a purple stapler left on the desk."
     user = "__verify__"
     try:
-        supabase.table("memories").delete().eq("user_id", user).execute()
+        execute("DELETE FROM memories WHERE user_id = ?", (user,))
     except Exception:
         pass
 
@@ -103,9 +95,8 @@ async def main():
 
     rule("4. clean up")
     try:
-        supabase.table("memories").delete().eq("user_id", user).execute()
-        left = (supabase.table("memories")
-                .select("id").eq("user_id", user).execute().data or [])
+        execute("DELETE FROM memories WHERE user_id = ?", (user,))
+        left = query("SELECT id FROM memories WHERE user_id = ?", (user,))
         check("the test memory is gone", not left, len(left))
     except Exception as exc:
         check("the test memory is gone", False, exc)

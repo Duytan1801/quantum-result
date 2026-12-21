@@ -1,7 +1,7 @@
 # Quantum Discord Bot
 
 A Discord AI agent with code execution, web search, and persistent file storage.
-Conversations are stored in Supabase so the bot remembers you between sessions.
+Conversations are stored in Turso (a hosted libSQL/SQLite database) so the bot remembers you between sessions.
 
 ## Features
 
@@ -12,8 +12,8 @@ Conversations are stored in Supabase so the bot remembers you between sessions.
 | Math / science | WolframAlpha (derivatives, integrals, stats, conversions) |
 | Code execution | Daytona sandbox (Python, JavaScript, TypeScript, Bash) |
 | Web search | LangSearch (returns full page text, not just snippets) |
-| History / facts | Supabase (`conversation_history`, `user_facts`, `chat_mode`) |
-| Long-term memory | Supabase + pgvector, embedded with NVIDIA `nvidia/nemotron-3.5-embed-1b` |
+| History / facts | Turso (`conversation_history`, `user_facts`, `chat_mode`, `feedback`) |
+| Long-term memory | Turso, embedded with NVIDIA `nvidia/nemotron-3.5-embed-1b` (cosine search in Python) |
 | Math rendering | KaTeX + MathJax → PNG (via Node) |
 | Diagrams | Excalidraw → PNG |
 | Vision | Images attached to a message are read by the model |
@@ -2683,8 +2683,8 @@ does not send it twice.
 | `NVIDIA_MODEL` | no | Defaults to `nvidia/nemotron-3.5-super-vl-120b-a12b` |
 | `GROQ_API_KEY` | no | Groq fallback key — <https://console.groq.com> |
 | `GROQ_MODEL` | no | Defaults to `qwen/qwen3.8-27b` |
-| `SUPABASE_URL` | yes | Supabase project URL |
-| `SUPABASE_KEY` | yes | Supabase service-role key |
+| `TURSO_DATABASE_URL` | yes | Turso database URL (`https://<db>-<org>.turso.io`) |
+| `TURSO_AUTH_TOKEN` | yes | Turso database-scoped token (`TURSO_KEY` accepted as an alias) |
 | `DAYTONA_API_KEY` | no | Enables the code execution sandbox — <https://daytona.io> |
 | `LANGSEARCH_API_KEY` | no | Enables web search — <https://langsearch.com> |
 | `WOLFRAM_APP_ID` | no | Enables WolframAlpha — <https://wolframalpha.com/api> |

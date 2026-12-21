@@ -24,7 +24,7 @@ sys.path.insert(0, ROOT)
 
 import main as main_module  # noqa: E402
 from config import (GROQ_MODEL, MINIMAX_MODEL, MODEL_CHOICES,  # noqa: E402
-                    MODEL_LABELS, BOLT_MODEL, chain_with_model,
+                    MODEL_LABELS, BOLT_MODEL, NVIDIA_MODEL, chain_with_model,
                     groq_client, provider_for_model, provider_chain)
 
 FAILED = []
@@ -84,10 +84,13 @@ async def run_tests():
     print("THE CHAIN")
     print("=" * 70)
 
-    # The default: Nemotron first, then MiniMax, then Groq. The order is
-    # the whole point of the chain - the strongest model goes first.
+    # The default: the configured model first, then MiniMax, then Groq.
+    # The order is the whole point of the chain - the strongest model
+    # goes first. Relative on purpose: the tests run on Qwen4 (see
+    # tests/_env.py), production on Super VL, and the order is what is
+    # being pinned either way.
     default = [entry[2] for entry in provider_chain()]
-    check_true("nemotron goes first", default[0].startswith("nvidia/"))
+    check_true("the configured model goes first", default[0] == NVIDIA_MODEL)
     check_true("minimax is behind it", MINIMAX_MODEL in default)
     check("groq is the last resort", GROQ_MODEL in default,
           groq_client is not None)

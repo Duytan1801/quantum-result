@@ -15,7 +15,7 @@ from _env import ROOT, need  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
-need("SUPABASE_KEY")
+need()
 
 
 from guard import sanitize_reply  # noqa: E402
@@ -147,6 +147,7 @@ async def impressions_probe():
     return text
 
 
+asyncio.run(__import__("_env").seed_impression_note())
 text = asyncio.run(impressions_probe())
 
 check_true("the impressions name Jade", "jade" in text.lower())

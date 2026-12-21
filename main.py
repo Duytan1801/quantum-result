@@ -1402,6 +1402,52 @@ async def cancel_job_cmd(ctx, job_id: str):
     await ctx.send(cancel_job(job_id))
 
 
+@bot.command(name="feedback")
+async def feedback_cmd(ctx, *, text: str = ""):
+    """Leave feedback for the bot's improvement loop. Usage: !feedback <text>
+
+    The note is stored, and the owner's morning script picks the pending
+    ones up as the next goal (see storage.py, "Feedback"). With nothing
+    pending it goes back to improving the detector - when to talk and
+    when to stay silent.
+    """
+    text = (text or "").strip()
+    if not text:
+        await ctx.send("feedback on what? `!feedback <what to improve>`")
+        return
+    from storage import db_add_feedback
+
+    try:
+        fid = await db_add_feedback(
+            text, author=str(getattr(ctx.author, "name", "") or ctx.author.id),
+            source="discord", channel_id=str(ctx.channel.id))
+    except Exception as exc:
+        await ctx.send(f"I couldn't store that feedback just now ({exc}).")
+        return
+    await ctx.send(f"📝 feedback #{fid} noted - it joins the improvement "
+                   "queue for the next round.")
+
+
+@bot.command(name="feedbacks")
+async def feedbacks_cmd(ctx):
+    """List the feedback still waiting to be picked up."""
+    from storage import db_list_feedback
+
+    try:
+        rows = await db_list_feedback("pending", limit=10)
+    except Exception as exc:
+        await ctx.send(f"I couldn't read the feedback queue just now ({exc}).")
+        return
+    if not rows:
+        await ctx.send("No feedback waiting - the queue is clear.")
+        return
+    lines = ["Feedback waiting to be picked up:"]
+    for row in rows:
+        lines.append(f"- #{row['id']} ({row.get('author') or '?'}): "
+                     f"{str(row.get('text') or '')[:160]}")
+    await ctx.send("\n".join(lines))
+
+
 @bot.command(name="remember")
 async def remember(ctx, key: str, *, value: str):
     # In a room, everybody should know the fact - so it is stored against
@@ -2512,9 +2558,10 @@ async def on_ready():
     except Exception as exc:
         print(f"math renderer: unavailable ({exc})")
 
-    # Say whether long-term memory is on. It stays off until
-    # supabase_memory.sql has been run, and it says so rather than failing
-    # quietly on every turn.
+    # Say whether long-term memory is on. The table is created on first
+    # use (storage.py), so it is on from the first boot; the message is
+    # here so a database that cannot be reached says so rather than
+    # failing quietly on every turn.
     try:
         from memory import active_model, is_available
 
@@ -2526,8 +2573,8 @@ async def on_ready():
             # compared, so the old ones are re-embedded in the background.
             asyncio.create_task(_reembed_if_needed(model))
         else:
-            print("long-term memory: OFF - run supabase_memory.sql in the "
-                  "Supabase SQL editor")
+            print("long-term memory: OFF - the memories table could not "
+                  "be reached (check the database configuration)")
     except Exception as exc:
         print(f"long-term memory: unavailable ({exc})")
 

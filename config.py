@@ -5,7 +5,6 @@ import time
 
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
-from supabase import Client, create_client
 
 load_dotenv()
 
@@ -143,10 +142,27 @@ HUGGINGFACE_TOKEN = os.getenv("HUGGINGFACE_TOKEN") or os.getenv("HF_TOKEN")
 CODE_BACKEND = os.getenv("CODE_BACKEND", "both").strip().lower()
 
 # --- Database -------------------------------------------------------------
-_supabase_url = os.getenv("SUPABASE_URL")
-_supabase_key = os.getenv("SUPABASE_KEY")
-_require("SUPABASE_URL", "SUPABASE_KEY")
-supabase: Client = create_client(_supabase_url, _supabase_key)
+# Turso (libSQL/SQLite) at a hosted URL in production; a local SQLite
+# file for development and tests. See storage.py for why the database
+# changed and why Turso's free tier fits this bot's polling shape.
+#
+# DATABASE_PATH wins when set, so a test pointed at a scratch file can
+# never write the live record by accident. One of the two must be set:
+# a bot with no database configured should say so at startup, plainly,
+# rather than answering with no memory and nobody knowing why.
+TURSO_DATABASE_URL = (os.getenv("TURSO_DATABASE_URL", "").strip()
+                    or os.getenv("TURSO_URL", "").strip())
+# TURSO_KEY is accepted as the same token: that is the name the
+# dashboard env was set with, and a fallen-over database config is
+# the last thing this bot needs twice.
+TURSO_AUTH_TOKEN = (os.getenv("TURSO_AUTH_TOKEN", "").strip()
+                    or os.getenv("TURSO_KEY", "").strip())
+DATABASE_PATH = os.getenv("DATABASE_PATH", "").strip()
+if not DATABASE_PATH and not TURSO_DATABASE_URL:
+    raise SystemExit(
+        "No database configured. Set TURSO_DATABASE_URL and "
+        "TURSO_AUTH_TOKEN (the hosted database), or DATABASE_PATH to a "
+        "local SQLite file for development and tests.")
 
 # --- Limits ---------------------------------------------------------------
 MAX_AGENT_STEPS = 100        # tool-calling rounds for an interactive reply

@@ -22,7 +22,7 @@ from _env import ROOT, need  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
-need("SUPABASE_KEY", "NVIDIA_API_KEY", "DISCORD_TOKEN")
+need("NVIDIA_API_KEY", "DISCORD_TOKEN")
 
 
 CHANNEL_ID = os.environ.get("CHANNEL_ID", "1569657875368902666")

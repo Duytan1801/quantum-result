@@ -1,75 +1,398 @@
-"""Supabase persistence: conversation history and remembered user facts.
+"""Persistence: conversation history and remembered facts, on Turso.
 
-NOTE: user_id is a text column, so a PostgREST filter like
-``user_id=like.__*`` treats ``_`` as a single-character wildcard and matches
-EVERY user. Always filter with an exact ``eq.`` value, never a LIKE pattern.
+NOTE: user_id is a text column, so a pattern match like ``user_id LIKE
+'__%'`` treats ``_`` as a single-character wildcard and matches EVERY
+user. Always filter with exact values, never a LIKE pattern over scopes.
+(In SQL that was ``eq.``; here it is ``= ?``.)
+
+Why Turso, and why not Supabase any more
+-----------------------------------------
+On 2026-12-19 the Supabase project's REST API started answering
+``402 Payment Required`` to everything this bot sent it, and kept
+answering it: the bot stayed online but stopped remembering - history
+writes, facts, schedules, the proactive switch, all of it, silently
+swallowed by callers that treat a database error as a quiet room.
+
+The replacement had to be free in a way that cannot bill-block:
+
+* **Render's free Postgres** expires 30 days after creation (+14 days'
+  grace, then deletion). That is the same wall again, thirty days out.
+* **Neon's free Postgres** is permanent and generous (1 GB, pgvector),
+  but suspended compute after 100 CU-hours/month. This bot polls the
+  database every 20 seconds (the schedule tick) and every 60 seconds
+  (the proactive tick), so its compute would never scale to zero:
+  ~180 CU-hours a month against a 100 quota, suspended mid-month until
+  the reset. Same failure mode, different logo.
+* **Turso** (libSQL/SQLite) free tier, verified on its pricing page
+  2026-12-19: 5 GB storage, 500M rows read and 10M rows written a
+  month, no credit card, no inactivity pause, no compute quota to burn
+  by polling. This bot reads maybe a million rows a day on a busy day
+  (the full-history read per turn is the big one) - two orders of
+  magnitude inside the allowance.
+
+Honesty requires one line here: Turso is now part of Supabase. The free
+plan on that page is $0 with no card on file, so there is no payment
+instrument to fail and no 402 to hand back, but the long-term risk is
+the same corporate family. The SQL in this file is plain SQLite and
+the client is behind the two helpers below (`query`/`execute`), so
+moving to Cloudflare D1 later (5M reads/day, 5 GB, explicitly always
+free) is a transport swap, not a rewrite.
+
+The database is chosen by configuration (see config.py):
+
+* ``TURSO_DATABASE_URL`` + ``TURSO_AUTH_TOKEN`` - the hosted database.
+* ``DATABASE_PATH`` - a local SQLite file, for development and tests.
+  A local file wins when both are set, so a test can never write the
+  live record by accident.
+
+Schema is created on first use (``CREATE TABLE IF NOT EXISTS``), so a
+fresh database works as-is; `migrate_to_turso.py` loads an exported
+Supabase dump into it.
+
+Timestamps are stored as text in the shape the Supabase rows had -
+``2026-12-17 19:21:07.808953+00`` - normalized on every write by
+`_stamp`. That matters twice over: the rest of the bot sorts rows by
+the string, which only orders correctly when every row has the same
+shape, and the model reads the same shape it always read.
 """
 
 import asyncio
+import atexit
+import json
+import threading
+import time
 import uuid
+from datetime import datetime, timezone
 
-from config import HISTORY_ROWS, supabase
+from config import DATABASE_PATH, HISTORY_ROWS, TURSO_AUTH_TOKEN, TURSO_DATABASE_URL
 
+# ---------------------------------------------------------------------------
+# The connection
+# ---------------------------------------------------------------------------
+#
+# One sync client (libsql-client), every call made from a worker thread
+# (asyncio.to_thread at each call site, as with the old REST client).
+# Calls are serialized with a lock: the bot is one process talking to one
+# database, a query is a few milliseconds, and one lock is cheaper than
+# reasoning about which backends are thread-safe.
+
+_lock = threading.RLock()
+_client = None
+_schema_ready = False
+
+
+def _close_client_on_exit():
+    """Stop the driver's background thread when the process exits.
+
+    libsql-client spawns a non-daemon thread. Without closing the client
+    the interpreter finishes all its work and then waits forever for that
+    thread - every test, and the migration, would hang on exit. Closing
+    it here stops the thread so the process can actually leave.
+    """
+    global _client
+    client, _client = _client, None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_client_on_exit)
+
+
+def _create_client_daemonized(factory, **kwargs):
+    """Create the driver's client with its threads forced to daemon.
+
+    libsql-client spawns a non-daemon thread during client creation. A
+    running thread's daemon flag cannot be changed afterwards (Python
+    3.12 refuses), so the flag is set as each thread is *constructed*,
+    before it starts. Without this the interpreter finishes all its work
+    and then waits forever for that thread - the process hangs on exit
+    (seen live: the migration, and every test in the suite). A daemon
+    thread costs nothing here: it only manages the connection this
+    process owns, and closing the client on exit ends it anyway.
+    """
+    orig_init = threading.Thread.__init__
+
+    def patched_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        self.daemon = True
+
+    threading.Thread.__init__ = patched_init
+    try:
+        return factory(**kwargs)
+    finally:
+        threading.Thread.__init__ = orig_init
+
+
+def _connect():
+    global _client
+    if _client is None:
+        from libsql_client import create_client_sync
+
+        if DATABASE_PATH:
+            _client = _create_client_daemonized(
+                create_client_sync, url=f"file:{DATABASE_PATH}")
+        elif TURSO_DATABASE_URL:
+            _client = _create_client_daemonized(
+                create_client_sync,
+                url=TURSO_DATABASE_URL,
+                auth_token=TURSO_AUTH_TOKEN or None)
+        else:  # config.py refuses to import in this state; belt and braces
+            raise SystemExit(
+                "No database configured: set TURSO_DATABASE_URL + "
+                "TURSO_AUTH_TOKEN, or DATABASE_PATH for a local file.")
+    return _client
+
+
+def use_database(url: str, auth_token: str = ""):
+    """Point the store at another database, and (re)create its schema.
+
+    For tests, which get a scratch file, and for the migration, which
+    targets the hosted database before the bot is redeployed onto it.
+    """
+    global _client, _schema_ready
+    from libsql_client import create_client_sync
+
+    with _lock:
+        _client = _create_client_daemonized(
+            create_client_sync, url=url, auth_token=auth_token or None)
+        _schema_ready = False
+        _ensure_schema()
+
+
+_SCHEMA = [
+    """
+    CREATE TABLE IF NOT EXISTS chat_mode (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        channel_id TEXT NOT NULL UNIQUE,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS conversation_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        role TEXT,
+        content TEXT,
+        created_at TEXT,
+        tool_calls TEXT,
+        tool_call_id TEXT,
+        name TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS conversation_user_created_idx "
+    "ON conversation_history (user_id, created_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS conversation_user_id_idx "
+    "ON conversation_history (user_id, id)",
+    """
+    CREATE TABLE IF NOT EXISTS user_facts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        fact_key TEXT NOT NULL,
+        fact_value TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (user_id, fact_key)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS user_facts_user_idx "
+    "ON user_facts (user_id)",
+    """
+    CREATE TABLE IF NOT EXISTS memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'fact',
+        content TEXT NOT NULL,
+        embedding TEXT,
+        embed_model TEXT NOT NULL DEFAULT 'nvidia/nemotron-3.5-embed-1b',
+        embed_dim INTEGER NOT NULL DEFAULT 2048,
+        source TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_used_at TEXT,
+        use_count INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (user_id, content)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS memories_user_idx ON memories (user_id)",
+    "CREATE INDEX IF NOT EXISTS memories_user_model_idx "
+    "ON memories (user_id, embed_model)",
+    "CREATE INDEX IF NOT EXISTS memories_created_idx "
+    "ON memories (user_id, created_at DESC)",
+    # Feedback left in the room (`!feedback ...`). The boot script on
+    # the owner's machine reads the pending ones and turns them into
+    # the next improvement goal - see lain-feedback-check.sh in the
+    # machine's home, not in this repo. Status moves
+    # pending -> picked_up -> done, so the same note is never handed
+    # to two mornings in a row.
+    """
+    CREATE TABLE IF NOT EXISTS feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        author TEXT,
+        source TEXT,
+        channel_id TEXT,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending'
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS feedback_status_idx "
+    "ON feedback (status, created_at)",
+]
+
+
+def _ensure_schema() -> None:
+    global _schema_ready
+    if _schema_ready:
+        return
+    _connect().batch([(sql, []) for sql in _SCHEMA])
+    _schema_ready = True
+
+
+def query(sql: str, args=()) -> list[dict]:
+    """Run a read and return the rows as dicts. Synchronous - call from a
+    thread, which the async functions below already do."""
+    with _lock:
+        _ensure_schema()
+        rs = _client.execute(sql, list(args))
+        return [dict(zip(rs.columns, row)) for row in rs.rows]
+
+
+def execute(sql: str, args=()) -> None:
+    """Run one write. Synchronous - call from a thread."""
+    with _lock:
+        _ensure_schema()
+        _client.execute(sql, list(args))
+
+
+def execute_batch(statements) -> None:
+    """Run many writes as one batch. `statements` is [(sql, args), ...]."""
+    with _lock:
+        _ensure_schema()
+        _client.batch([(sql, list(args)) for sql, args in statements])
+
+
+# ---------------------------------------------------------------------------
+# Moments and JSON, the two shapes that differ between databases
+# ---------------------------------------------------------------------------
+
+def _stamp(when=None) -> str:
+    """A moment, in the one shape every row is stored in.
+
+    Accepts what callers actually pass: nothing (now), a number (seconds
+    since the epoch), a datetime, an ISO string with a ``T`` and
+    ``+00:00``, or a stored string with a space and ``+00`` - the last
+    two because the record being migrated, and the catch-up that writes
+    Discord's history back, arrive in those shapes. Everything leaves
+    as ``YYYY-MM-DD HH:MM:SS.ffffff+00`` so a string sort is a time sort.
+    """
+    if when is None:
+        dt = datetime.now(timezone.utc)
+    elif isinstance(when, datetime):
+        dt = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+    elif isinstance(when, (int, float)):
+        dt = datetime.fromtimestamp(float(when), tz=timezone.utc)
+    else:
+        text = str(when).strip()
+        parsed = None
+        for candidate in (text,
+                          text[:-1] + "+00:00" if text.endswith("Z") else text,
+                          text[:-3] + ":00" if text.endswith("+00") else text,
+                          text[:-3] + ":00" if text.endswith("-00") else text):
+            try:
+                parsed = datetime.fromisoformat(candidate)
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            # Not a shape we recognise. Store it as given rather than
+            # crash a turn over a timestamp - the row is still readable.
+            return text
+        dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%d %H:%M:%S.%f") + "+00"
+
+
+def _json_out(value):
+    """A JSON value as stored text (None stays None)."""
+    return None if value is None else json.dumps(value)
+
+
+def _json_in(value):
+    """Stored text back into the value it was: a list, a dict, or None."""
+    if value is None or not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except (ValueError, TypeError):
+        return value
+
+
+def _history_rows(rows) -> list[dict]:
+    """Rows as the bot reads them, tool_calls parsed back into a value."""
+    out = []
+    for row in rows or []:
+        row = dict(row)
+        if isinstance(row.get("tool_calls"), str):
+            row["tool_calls"] = _json_in(row["tool_calls"])
+        out.append(row)
+    return out
+
+
+def _in_clause(values) -> tuple[str, list]:
+    """Placeholders for an IN list, and the values. Empty list never
+    reaches SQL: every caller checks first, as the old client required
+    (an empty ``in`` was a request nobody should make)."""
+    marks = ",".join("?" for _ in values)
+    return marks, list(values)
+
+
+# ---------------------------------------------------------------------------
+# Chat mode switches
+# ---------------------------------------------------------------------------
 
 async def db_is_chat_mode_enabled(channel_id: str) -> bool:
     """Check if chat mode is enabled for a channel."""
     def _fetch():
-        try:
-            resp = (
-                supabase.table("chat_mode")
-                .select("enabled")
-                .eq("channel_id", str(channel_id))
-                .execute()
-            )
-        except Exception as e:
-            err = str(e).lower()
-            if "42703" in err or "column" in err or "404" in err or "table" in err or "pgrst205" in err:
-                return False
-            raise
-        return bool(resp.data and resp.data[0].get("enabled"))
+        rows = query(
+            "SELECT enabled FROM chat_mode WHERE channel_id = ? LIMIT 1",
+            (str(channel_id),))
+        return bool(rows and rows[0].get("enabled"))
     return await asyncio.to_thread(_fetch)
 
 
 async def db_set_chat_mode(channel_id: str, enabled: bool):
     """Enable or disable chat mode for a channel."""
     def _upsert():
-        try:
-            supabase.table("chat_mode").upsert({
-                "channel_id": str(channel_id),
-                "enabled": enabled,
-            }, on_conflict="channel_id").execute()
-        except Exception as e:
-            err = str(e).lower()
-            if "42703" in err or "column" in err or "404" in err or "table" in err or "pgrst205" in err:
-                return
-            raise
+        execute(
+            "INSERT INTO chat_mode (channel_id, enabled, created_at) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET enabled = excluded.enabled",
+            (str(channel_id), 1 if enabled else 0, _stamp()))
     await asyncio.to_thread(_upsert)
 
 
 # The proactive switch is another row in the same table.
 #
 # chat_mode is already a per-channel settings table, and a second column
-# would mean a schema change - and the schema can only be changed by
-# hand in the Supabase editor. So the switch is a second row, keyed with
-# a prefix that can never be a channel id. The prefix is filtered out
-# everywhere the channel list is read, so a row here can never be
-# mistaken for a room.
+# would be a schema change for one switch. So the switch is a second row,
+# keyed with a prefix that can never be a channel id. The prefix is
+# filtered out everywhere the channel list is read, so a row here can
+# never be mistaken for a room.
 PROACTIVE_PREFIX = "proactive:"
 
 
 async def db_set_proactive_mode(channel_id: str, enabled: bool):
     """Switch proactive talking on or off for a room."""
     def _upsert():
-        try:
-            supabase.table("chat_mode").upsert({
-                "channel_id": f"{PROACTIVE_PREFIX}{channel_id}",
-                "enabled": bool(enabled),
-            }, on_conflict="channel_id").execute()
-        except Exception as e:
-            err = str(e).lower()
-            if "42703" in err or "column" in err or "404" in err or "table" in err or "pgrst205" in err:
-                return
-            raise
+        execute(
+            "INSERT INTO chat_mode (channel_id, enabled, created_at) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET enabled = excluded.enabled",
+            (f"{PROACTIVE_PREFIX}{channel_id}", 1 if enabled else 0, _stamp()))
     await asyncio.to_thread(_upsert)
 
 
@@ -81,23 +404,11 @@ async def db_is_proactive_enabled(channel_id: str, default: bool = True) -> bool
     rather than talk when it was told not to.
     """
     def _fetch():
-        resp = (
-            supabase.table("chat_mode")
-            .select("enabled")
-            .eq("channel_id", f"{PROACTIVE_PREFIX}{channel_id}")
-            .limit(1)
-            .execute()
-        )
-        return resp.data or []
+        return query(
+            "SELECT enabled FROM chat_mode WHERE channel_id = ? LIMIT 1",
+            (f"{PROACTIVE_PREFIX}{channel_id}",))
 
-    try:
-        rows = await asyncio.to_thread(_fetch)
-    except Exception as e:
-        err = str(e).lower()
-        if "42703" in err or "column" in err or "404" in err or "table" in err or "pgrst205" in err:
-            return default
-        raise
-
+    rows = await asyncio.to_thread(_fetch)
     if not rows:
         return default
     return bool(rows[0].get("enabled"))
@@ -111,51 +422,32 @@ async def db_list_chat_channels() -> list[str]:
     anybody is talking to it.
     """
     def _fetch():
-        try:
-            resp = (
-                supabase.table("chat_mode")
-                .select("channel_id")
-                .eq("enabled", True)
-                .execute()
-            )
-        except Exception as e:
-            err = str(e).lower()
-            if "42703" in err or "column" in err or "404" in err or "table" in err or "pgrst205" in err:
-                return []
-            raise
-        return [str(r.get("channel_id")) for r in (resp.data or [])
-                if r.get("channel_id")
-                and not str(r.get("channel_id")).startswith(PROACTIVE_PREFIX)]
-    return await asyncio.to_thread(_fetch)
+        return query(
+            "SELECT channel_id FROM chat_mode WHERE enabled = 1")
+
+    rows = await asyncio.to_thread(_fetch)
+    return [str(r.get("channel_id")) for r in (rows or [])
+            if r.get("channel_id")
+            and not str(r.get("channel_id")).startswith(PROACTIVE_PREFIX)]
+
+
+# ---------------------------------------------------------------------------
+# Conversation history
+# ---------------------------------------------------------------------------
+
+_HISTORY_COLS = "role, content, tool_calls, tool_call_id, name, created_at"
 
 
 async def db_get_history(user_id, limit=HISTORY_ROWS):
     """Fetch the most recent conversation rows for a user, oldest first."""
     def _fetch():
-        try:
-            resp = (
-                supabase.table("conversation_history")
-                .select("role, content, tool_calls, tool_call_id, name, created_at")
-                .eq("user_id", str(user_id))
-                .order("created_at", desc=True)
-                .limit(limit)
-                .execute()
-            )
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower():
-                resp = (
-                    supabase.table("conversation_history")
-                    .select("role, content, created_at")
-                    .eq("user_id", str(user_id))
-                    .order("created_at", desc=True)
-                    .limit(limit)
-                    .execute()
-                )
-            else:
-                raise
-        return resp.data or []
+        return query(
+            f"SELECT {_HISTORY_COLS} FROM conversation_history "
+            f"WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+            (str(user_id), int(limit)))
+
     rows = await asyncio.to_thread(_fetch)
-    return list(reversed(rows))
+    return list(reversed(_history_rows(rows)))
 
 
 async def db_get_history_multi(user_ids, limit=HISTORY_ROWS):
@@ -172,30 +464,15 @@ async def db_get_history_multi(user_ids, limit=HISTORY_ROWS):
         return await db_get_history(ids[0], limit)
 
     def _fetch():
-        try:
-            resp = (
-                supabase.table("conversation_history")
-                .select("role, content, tool_calls, tool_call_id, name, created_at")
-                .in_("user_id", ids)
-                .order("created_at", desc=True)
-                .limit(limit)
-                .execute()
-            )
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower():
-                resp = (
-                    supabase.table("conversation_history")
-                    .select("role, content, created_at")
-                    .in_("user_id", ids)
-                    .order("created_at", desc=True)
-                    .limit(limit)
-                    .execute()
-                )
-            else:
-                raise
-        return resp.data or []
+        marks, args = _in_clause(ids)
+        return query(
+            f"SELECT {_HISTORY_COLS} FROM conversation_history "
+            f"WHERE user_id IN ({marks}) "
+            f"ORDER BY created_at DESC, id DESC LIMIT ?",
+            (*args, int(limit)))
+
     rows = await asyncio.to_thread(_fetch)
-    return list(reversed(rows))
+    return list(reversed(_history_rows(rows)))
 
 
 async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
@@ -207,9 +484,9 @@ async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
     the people in the room were only visible in the part of the room the
     bot had already answered.
 
-    The rows are paged by id, because one select is capped at a thousand
-    rows and a busy room has more than that. The id order is how the
-    paging works - it is not the order the rows are given back in.
+    The rows are paged by id, so a room with more rows than one read
+    returns comes back in pieces. The id order is how the paging works -
+    it is not the order the rows are given back in.
 
     The catch-up fills the room in from Discord's own history: a message
     that was said last Tuesday is written down on Wednesday, with its
@@ -230,39 +507,24 @@ async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
 
     rows: list[dict] = []
     last = 0
+    marks, args = _in_clause(ids)
 
     while len(rows) < max_rows:
         page = min(1000, max_rows - len(rows))
 
         def _fetch(last_id=last, page_size=page):
-            try:
-                return (
-                    supabase.table("conversation_history")
-                    .select("id, role, content, tool_calls, tool_call_id, name, created_at")
-                    .in_("user_id", ids)
-                    .gt("id", last_id)
-                    .order("id")
-                    .limit(page_size)
-                    .execute()
-                ).data or []
-            except Exception as e:
-                if "42703" in str(e) or "column" in str(e).lower():
-                    return (
-                        supabase.table("conversation_history")
-                        .select("id, role, content, created_at")
-                        .in_("user_id", ids)
-                        .gt("id", last_id)
-                        .order("id")
-                        .limit(page_size)
-                        .execute()
-                    ).data or []
-                raise
+            return query(
+                "SELECT id, role, content, tool_calls, tool_call_id, name, "
+                f"created_at FROM conversation_history "
+                f"WHERE user_id IN ({marks}) AND id > ? "
+                f"ORDER BY id LIMIT ?",
+                (*args, int(last_id), int(page_size)))
 
         try:
             batch = await asyncio.to_thread(_fetch)
         except Exception:
             rows.sort(key=lambda row: str(row.get("created_at") or ""))
-            return rows
+            return _history_rows(rows)
 
         if not batch:
             break
@@ -275,26 +537,7 @@ async def db_get_history_all(user_ids, max_rows: int = 20000) -> list:
     # down in. Two rows said in the same second keep the order they came
     # back in, which is stable enough for a conversation.
     rows.sort(key=lambda row: (str(row.get("created_at") or ""), row.get("id") or 0))
-    return rows
-
-
-async def db_get_user_facts(user_id):
-    """All remembered facts for a user, as a dict of key -> value."""
-    def _fetch():
-        try:
-            resp = (
-                supabase.table("user_facts")
-                .select("fact_key, fact_value")
-                .eq("user_id", str(user_id))
-                .execute()
-            )
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower() or "404" in str(e):
-                return []
-            raise
-        return resp.data or []
-    rows = await asyncio.to_thread(_fetch)
-    return {r["fact_key"]: r["fact_value"] for r in rows}
+    return _history_rows(rows)
 
 
 async def db_scope_has_rows(scope: str) -> bool:
@@ -306,18 +549,15 @@ async def db_scope_has_rows(scope: str) -> bool:
     something.
     """
     def _fetch():
-        try:
-            resp = (
-                supabase.table("conversation_history")
-                .select("id")
-                .eq("user_id", str(scope))
-                .limit(1)
-                .execute()
-            )
-        except Exception:
-            return False
-        return bool(resp.data)
-    return await asyncio.to_thread(_fetch)
+        return query(
+            "SELECT id FROM conversation_history WHERE user_id = ? LIMIT 1",
+            (str(scope),))
+
+    try:
+        rows = await asyncio.to_thread(_fetch)
+    except Exception:
+        return False
+    return bool(rows)
 
 
 async def db_all_scopes() -> list[str]:
@@ -325,44 +565,39 @@ async def db_all_scopes() -> list[str]:
 
     A detached room reads the whole picture, so it needs to know every key
     the memory is stored under: one per person, one per room. The tables
-    are read one column at a time and paged through, so this costs a few
-    small queries rather than a scan of the conversation itself.
+    are read one column at a time, so this costs a few small queries
+    rather than a scan of the conversation itself.
     """
     scopes: set[str] = set()
 
     for table in ("conversation_history", "memories", "user_facts"):
         def _fetch(table=table):
-            found: set[str] = set()
-            last = 0
-            while True:
-                resp = (
-                    supabase.table(table)
-                    .select("id,user_id")
-                    .gt("id", last)
-                    .order("id")
-                    .limit(1000)
-                    .execute()
-                )
-                rows = resp.data or []
-                if not rows:
-                    break
-                for row in rows:
-                    value = row.get("user_id")
-                    if value:
-                        found.add(str(value))
-                last = rows[-1]["id"]
-                if len(rows) < 1000:
-                    break
-            return found
+            rows = query(f"SELECT DISTINCT user_id FROM {table}")
+            return {str(r["user_id"]) for r in rows if r.get("user_id")}
 
         try:
             scopes |= await asyncio.to_thread(_fetch)
         except Exception:
-            # A table without an id column, or one that is not there yet,
-            # simply does not contribute scopes.
+            # A table that is not there yet simply does not contribute
+            # scopes.
             continue
 
     return sorted(scopes)
+
+
+# ---------------------------------------------------------------------------
+# Remembered facts
+# ---------------------------------------------------------------------------
+
+async def db_get_user_facts(user_id):
+    """All remembered facts for a user, as a dict of key -> value."""
+    def _fetch():
+        return query(
+            "SELECT fact_key, fact_value FROM user_facts WHERE user_id = ?",
+            (str(user_id),))
+
+    rows = await asyncio.to_thread(_fetch)
+    return {r["fact_key"]: r["fact_value"] for r in rows}
 
 
 async def db_get_user_facts_multi(user_ids) -> dict:
@@ -374,18 +609,11 @@ async def db_get_user_facts_multi(user_ids) -> dict:
         return await db_get_user_facts(ids[0])
 
     def _fetch():
-        try:
-            resp = (
-                supabase.table("user_facts")
-                .select("fact_key, fact_value")
-                .in_("user_id", ids)
-                .execute()
-            )
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower() or "404" in str(e):
-                return []
-            raise
-        return resp.data or []
+        marks, args = _in_clause(ids)
+        return query(
+            f"SELECT fact_key, fact_value FROM user_facts "
+            f"WHERE user_id IN ({marks})", args)
+
     rows = await asyncio.to_thread(_fetch)
     return {r["fact_key"]: r["fact_value"] for r in rows}
 
@@ -403,33 +631,46 @@ async def db_get_facts_by_scope(scopes) -> dict:
         return {}
 
     def _fetch():
-        try:
-            resp = (
-                supabase.table("user_facts")
-                .select("user_id, fact_key, fact_value")
-                .in_("user_id", ids)
-                .execute()
-            )
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower() or "404" in str(e):
-                return []
-            raise
-        return resp.data or []
+        marks, args = _in_clause(ids)
+        rows = query(
+            f"SELECT user_id, fact_key, fact_value FROM user_facts "
+            f"WHERE user_id IN ({marks})", args)
+        out: dict[str, dict] = {}
+        for row in rows or []:
+            scope = str(row.get("user_id") or "")
+            if not scope:
+                continue
+            out.setdefault(scope, {})[row.get("fact_key")] = row.get("fact_value")
+        return out
 
-    rows = await asyncio.to_thread(_fetch)
-    out: dict[str, dict] = {}
-    for row in rows or []:
-        scope = str(row.get("user_id") or "")
-        if not scope:
-            continue
-        out.setdefault(scope, {})[row.get("fact_key")] = row.get("fact_value")
-    return out
+    return await asyncio.to_thread(_fetch)
 
 
 async def db_get_fact(user_id, key):
     """Return a single stored fact value, or None if it does not exist."""
     facts = await db_get_user_facts(user_id)
     return facts.get(key)
+
+
+async def db_set_fact(user_id, key, value):
+    """Store (or overwrite) one remembered fact."""
+    def _upsert():
+        execute(
+            "INSERT INTO user_facts (user_id, fact_key, fact_value, updated_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, fact_key) DO UPDATE SET "
+            "fact_value = excluded.fact_value, updated_at = excluded.updated_at",
+            (str(user_id), key, value, _stamp()))
+    await asyncio.to_thread(_upsert)
+
+
+async def db_delete_fact(user_id, key):
+    """Forget one remembered fact."""
+    def _delete():
+        execute(
+            "DELETE FROM user_facts WHERE user_id = ? AND fact_key = ?",
+            (str(user_id), key))
+    await asyncio.to_thread(_delete)
 
 
 async def db_clear_room_model(channel_id: str):
@@ -509,22 +750,27 @@ async def db_get_proactive_state(channel_id: str) -> dict:
 async def db_set_proactive_state(channel_id: str, fields: dict):
     """Store the bot's own state in this room.
 
-    All the fields go up in one request. They are written together
+    All the fields go up in one batch. They are written together
     because they are written often - the bot's own state changes every
     time somebody says something to it - and nine requests for one
     state is nine chances to be slow.
     """
     scope = _proactive_scope(channel_id)
-    rows = [{"user_id": scope,
-             "fact_key": str(key),
-             "fact_value": "" if value is None else str(value)}
+    stamp = _stamp()
+    rows = [(scope, str(key), "" if value is None else str(value), stamp)
             for key, value in (fields or {}).items()]
     if not rows:
         return
 
     def _upsert():
-        supabase.table("user_facts").upsert(
-            rows, on_conflict="user_id,fact_key").execute()
+        execute_batch([
+            ("INSERT INTO user_facts (user_id, fact_key, fact_value, updated_at) "
+             "VALUES (?, ?, ?, ?) "
+             "ON CONFLICT(user_id, fact_key) DO UPDATE SET "
+             "fact_value = excluded.fact_value, "
+             "updated_at = excluded.updated_at", row)
+            for row in rows
+        ])
 
     await asyncio.to_thread(_upsert)
 
@@ -545,10 +791,10 @@ async def db_set_proactive_state(channel_id: str, fields: dict):
 # touching the others.
 #
 # The list of schedules is itself a row - "setting:schedules" - rather
-# than a LIKE over the scopes. This table's user_id is a text column, so
-# a pattern like "setting:schedule:%" would be read as a pattern and
-# not as the prefix it looks like; the index is read with an exact
-# match and the scopes are then fetched with "in", which is exact.
+# than a pattern over the scopes. A scope pattern like
+# "setting:schedule:%" would be read as a pattern and not as the prefix
+# it looks like; the index is read with an exact match and the scopes
+# are then fetched with "in", which is exact.
 
 SCHEDULE_SETTING_PREFIX = "setting:schedule:"
 SCHEDULE_INDEX_SCOPE = "setting:schedules"
@@ -630,35 +876,25 @@ async def db_delete_schedule(schedule_id: str):
                           ",".join(ids))
 
 
+# ---------------------------------------------------------------------------
+# Writing the record
+# ---------------------------------------------------------------------------
+
+def _insert_history(user_id, role, content, tool_calls=None, tool_call_id=None,
+                    name=None, created_at=None):
+    execute(
+        "INSERT INTO conversation_history "
+        "(user_id, role, content, created_at, tool_calls, tool_call_id, name) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (str(user_id), role, content, _stamp(created_at),
+         _json_out(tool_calls), tool_call_id, name))
+
+
 async def db_add_message(user_id, role, content, tool_calls=None, tool_call_id=None, name=None):
     """Append one row to the conversation history."""
     content = content or ""
-
-    def _insert():
-        payload = {
-            "user_id": str(user_id),
-            "role": role,
-            "content": content,
-        }
-        if tool_calls is not None:
-            payload["tool_calls"] = tool_calls
-        if tool_call_id is not None:
-            payload["tool_call_id"] = tool_call_id
-        if name is not None:
-            payload["name"] = name
-        try:
-            supabase.table("conversation_history").insert(payload).execute()
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower():
-                fallback_payload = {
-                    "user_id": str(user_id),
-                    "role": role,
-                    "content": content,
-                }
-                supabase.table("conversation_history").insert(fallback_payload).execute()
-            else:
-                raise
-    await asyncio.to_thread(_insert)
+    await asyncio.to_thread(
+        _insert_history, user_id, role, content, tool_calls, tool_call_id, name)
 
 
 async def db_add_message_at(user_id, role, content, tool_calls=None,
@@ -673,37 +909,9 @@ async def db_add_message_at(user_id, role, content, tool_calls=None,
     cannot tell what was said just now from what was said last week.
     """
     content = content or ""
-
-    def _insert():
-        payload = {
-            "user_id": str(user_id),
-            "role": role,
-            "content": content,
-        }
-        if tool_calls is not None:
-            payload["tool_calls"] = tool_calls
-        if tool_call_id is not None:
-            payload["tool_call_id"] = tool_call_id
-        if name is not None:
-            payload["name"] = name
-        if created_at is not None:
-            payload["created_at"] = created_at
-        try:
-            supabase.table("conversation_history").insert(payload).execute()
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower():
-                fallback_payload = {
-                    "user_id": str(user_id),
-                    "role": role,
-                    "content": content,
-                }
-                if created_at is not None:
-                    fallback_payload["created_at"] = created_at
-                supabase.table("conversation_history").insert(
-                    fallback_payload).execute()
-            else:
-                raise
-    await asyncio.to_thread(_insert)
+    await asyncio.to_thread(
+        _insert_history, user_id, role, content, tool_calls, tool_call_id,
+        name, created_at)
 
 
 async def db_patch_message(row_id, **fields):
@@ -715,28 +923,23 @@ async def db_patch_message(row_id, **fields):
     if not fields:
         return
 
-    # The database takes a moment as text, not as a number: a bare float
-    # is read as seconds since the year 2000 and lands in the wrong
-    # century, or nowhere at all.
-    stamp = fields.get("created_at")
-    if isinstance(stamp, (int, float)):
-        from datetime import datetime, timezone
-
-        fields["created_at"] = datetime.fromtimestamp(
-            float(stamp), tz=timezone.utc).isoformat()
+    allowed = {}
+    for key, value in fields.items():
+        if key == "created_at":
+            allowed[key] = _stamp(value)
+        elif key == "tool_calls":
+            allowed[key] = _json_out(value)
+        elif key in ("role", "content", "tool_call_id", "name"):
+            allowed[key] = value
+    if not allowed:
+        return
 
     def _patch():
-        try:
-            supabase.table("conversation_history").update(fields).eq(
-                "id", int(row_id)).execute()
-        except Exception as e:
-            if "42703" in str(e) or "column" in str(e).lower():
-                allowed = {k: v for k, v in fields.items() if k != "name"}
-                if allowed:
-                    supabase.table("conversation_history").update(allowed).eq(
-                        "id", int(row_id)).execute()
-            else:
-                raise
+        sets = ", ".join(f"{key} = ?" for key in allowed)
+        execute(
+            f"UPDATE conversation_history SET {sets} WHERE id = ?",
+            (*allowed.values(), int(row_id)))
+
     await asyncio.to_thread(_patch)
 
 
@@ -754,23 +957,62 @@ async def db_delete_messages(row_ids):
         return
 
     def _delete():
-        supabase.table("conversation_history").delete().in_("id", ids).execute()
+        marks, args = _in_clause(ids)
+        execute(
+            f"DELETE FROM conversation_history WHERE id IN ({marks})", args)
+
     await asyncio.to_thread(_delete)
 
 
-async def db_set_fact(user_id, key, value):
-    """Store (or overwrite) one remembered fact."""
-    def _upsert():
-        supabase.table("user_facts").upsert({
-            "user_id": str(user_id),
-            "fact_key": key,
-            "fact_value": value,
-        }, on_conflict="user_id,fact_key").execute()
-    await asyncio.to_thread(_upsert)
+# ---------------------------------------------------------------------------
+# Feedback
+# ---------------------------------------------------------------------------
+#
+# `!feedback <text>` in the room lands here, as a pending row. The boot
+# script on the owner's machine (lain-feedback-check.sh, a systemd user
+# service) reads the pending ones each morning and turns them into the
+# day's improvement goal; with nothing pending it falls back to the
+# standing goal - keep improving the detector, the mechanism that
+# decides when to talk and when to stay silent. `!feedbacks` lists the
+# pending ones in the room, so the person who left one can see it
+# landed.
+
+async def db_add_feedback(text: str, author: str = "", source: str = "discord",
+                          channel_id: str = "") -> int:
+    """Store one piece of feedback. Returns its id."""
+    text = (text or "").strip()
+    if not text:
+        return 0
+
+    def _insert():
+        # RETURNING, not last_insert_rowid(): each statement goes out as
+        # its own hrana call, so the connection-local last rowid is gone
+        # by the time a second query asks for it.
+        rows = query(
+            "INSERT INTO feedback (created_at, author, source, channel_id, "
+            "text, status) VALUES (?, ?, ?, ?, ?, 'pending') RETURNING id",
+            (_stamp(), author or None, source or None,
+             str(channel_id) if channel_id else None, text))
+        return int(rows[0]["id"]) if rows else 0
+
+    return await asyncio.to_thread(_insert)
 
 
-async def db_delete_fact(user_id, key):
-    """Forget one remembered fact."""
-    def _delete():
-        supabase.table("user_facts").delete().eq("user_id", str(user_id)).eq("fact_key", key).execute()
-    await asyncio.to_thread(_delete)
+async def db_list_feedback(status: str = "pending", limit: int = 20) -> list[dict]:
+    """Feedback rows in one status, oldest first."""
+    def _fetch():
+        return query(
+            "SELECT id, created_at, author, source, channel_id, text, status "
+            "FROM feedback WHERE status = ? ORDER BY created_at, id LIMIT ?",
+            (status, int(limit)))
+
+    return await asyncio.to_thread(_fetch)
+
+
+async def db_set_feedback_status(feedback_id, status: str):
+    """Move one feedback row to a new status (picked_up, done, ...)."""
+    def _update():
+        execute("UPDATE feedback SET status = ? WHERE id = ?",
+                (status, int(feedback_id)))
+
+    await asyncio.to_thread(_update)

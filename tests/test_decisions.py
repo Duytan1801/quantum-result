@@ -13,7 +13,7 @@ from _env import ROOT, need  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
-need("SUPABASE_KEY", "NVIDIA_API_KEY")
+need("NVIDIA_API_KEY")
 
 
 from presence import _name_note, classify_reply  # noqa: E402

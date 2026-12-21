@@ -3,7 +3,7 @@
 SimpleMem's core idea - store atomic memories and retrieve the ones relevant to
 the current question, instead of summarising the whole conversation into one
 lossy blob - is implemented here against the stack the bot already has:
-Supabase for storage and the NVIDIA embeddings API for vectors.
+Turso/SQLite for storage and the NVIDIA embeddings API for vectors.
 
 No heavy dependencies: no torch, no LanceDB, no local vector store.
 
@@ -23,7 +23,7 @@ The architecture, end to end:
   inject       The memories that survive are handed to the model as
                established context for the current turn.
 
-Run `supabase_memory.sql` in the Supabase SQL editor first - until the table
+The memories table is created on first use (see storage.py). Until it
 exists, the bot detects that and runs without long-term memory.
 """
 
@@ -155,10 +155,10 @@ async def is_available() -> bool:
 
 def _table_exists() -> bool:
     """Cheap check that the memories table is there. No embedding call."""
-    from storage import supabase
+    from storage import query
 
     try:
-        supabase.table(MEMORY_TABLE).select("id", count="exact").limit(1).execute()
+        query(f"SELECT id FROM {MEMORY_TABLE} LIMIT 1")
         return True
     except Exception:
         return False
@@ -209,10 +209,10 @@ async def _stored_model() -> str:
 
     _stored_model_checked_at = now
     try:
-        from storage import supabase
+        from storage import query
 
-        resp = supabase.table(MEMORY_TABLE).select("embed_model").limit(200).execute()
-        rows = [r.get("embed_model") for r in (resp.data or []) if r.get("embed_model")]
+        rows_data = query(f"SELECT embed_model FROM {MEMORY_TABLE} LIMIT 200")
+        rows = [r.get("embed_model") for r in rows_data if r.get("embed_model")]
     except Exception as exc:
         print(f"could not read the stored embedding model: {exc}")
         return _stored_model_cache
@@ -395,8 +395,6 @@ async def retrieve_memories(user_id: str, query: str, top_k: int = 6,
     vectors = await embed([query], input_type="query")
     if not vectors:
         return []
-    from storage import supabase
-
     model = await active_model()
     literal = _vector_literal(vectors[0])
 
@@ -444,31 +442,110 @@ def _touch(ids: list) -> None:
     if not ids:
         return
     try:
-        from storage import supabase
-
-        supabase.rpc("touch_memories", {"p_ids": ids}).execute()
+        from storage import execute, _stamp
+        stamp = _stamp()
+        marks = ",".join("?" for _ in ids)
+        execute(
+            f"UPDATE {MEMORY_TABLE} SET last_used_at = ?, "
+            f"use_count = use_count + 1 WHERE id IN ({marks})",
+            (stamp, *ids))
     except Exception:
         pass
 
 
 def _match_memories(user_id: str, embedding: str, top_k: int,
                     model: str = "") -> list[dict]:
-    """Call the pgvector search function. Runs in a thread (sync client)."""
-    from storage import supabase
+    """Search memories by cosine similarity. Runs in a thread.
 
-    resp = supabase.rpc(
-        MATCH_FN,
-        {
-            "p_user_id": user_id,
-            "p_embedding": embedding,
-            "p_match_count": top_k,
-            "p_model": model or EMBED_MODEL,
-            "p_recency_weight": RECENCY_WEIGHT,
-            "p_half_life_days": RECENCY_HALF_LIFE_DAYS,
-            "p_dedupe_distance": DEDUPE_DISTANCE,
-        },
-    ).execute()
-    return resp.data or []
+    The old version called a pgvector SQL function. The new version
+    fetches the scope's memories and computes the search in Python:
+    cosine similarity, recency-weighted score, and the same
+    revision-deduplication rule (a newer memory about the same thing
+    supersedes an older one when their cosine distance is below
+    DEDUPE_DISTANCE). The cap is MEMORY_CAP per scope, so the fetch is
+    bounded and the arithmetic is cheap.
+    """
+    import math
+    from datetime import datetime, timezone
+    from storage import query
+
+    query_vec = json.loads(embedding)
+    model = model or EMBED_MODEL
+
+    rows = query(
+        f"SELECT id, kind, content, embedding, created_at "
+        f"FROM {MEMORY_TABLE} "
+        f"WHERE user_id = ? AND embedding IS NOT NULL AND embed_model = ?",
+        (user_id, model))
+
+    now = datetime.now(timezone.utc)
+    norm_q = math.sqrt(sum(x * x for x in query_vec))
+    if norm_q == 0:
+        return []
+
+    scored = []
+    for row in rows:
+        try:
+            mem_vec = json.loads(row["embedding"])
+        except (ValueError, TypeError):
+            continue
+        dot = sum(x * y for x, y in zip(query_vec, mem_vec))
+        norm_m = math.sqrt(sum(x * x for x in mem_vec))
+        if norm_m == 0:
+            continue
+        similarity = dot / (norm_q * norm_m)
+        try:
+            created_str = str(row.get("created_at") or "")
+            if created_str.endswith("+00"):
+                created_str += ":00"
+            created = datetime.fromisoformat(created_str)
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            age_days = (now - created).total_seconds() / 86400.0
+        except Exception:
+            age_days = 0.0
+        recency = RECENCY_WEIGHT * math.exp(
+            -math.log(2) * age_days / max(RECENCY_HALF_LIFE_DAYS, 1))
+        score = similarity + recency
+        scored.append({
+            "id": row["id"],
+            "kind": row.get("kind") or "fact",
+            "content": row.get("content") or "",
+            "score": score,
+            "similarity": similarity,
+            "created_at": row.get("created_at"),
+            "age_days": age_days,
+            "_vec": mem_vec,
+        })
+
+    scored.sort(key=lambda r: r["score"], reverse=True)
+
+    kept = []
+    for i, candidate in enumerate(scored):
+        cand_vec = candidate["_vec"]
+        superseded = False
+        for newer in scored[:i]:
+            if newer["content"] == candidate["content"]:
+                continue
+            newer_vec = newer["_vec"]
+            dot = sum(x * y for x, y in zip(cand_vec, newer_vec))
+            norm_c = math.sqrt(sum(x * x for x in cand_vec))
+            norm_n = math.sqrt(sum(x * x for x in newer_vec))
+            if norm_c == 0 or norm_n == 0:
+                continue
+            sim = dot / (norm_c * norm_n)
+            if (1 - sim) < DEDUPE_DISTANCE:
+                superseded = True
+                break
+        if not superseded:
+            kept.append(candidate)
+        if len(kept) >= top_k:
+            break
+
+    for row in kept:
+        row.pop("_vec", None)
+
+    return kept[:top_k]
 
 
 async def store_memories(user_id: str, memories: list[dict],
@@ -521,10 +598,26 @@ async def store_memories(user_id: str, memories: list[dict],
                 "source": source,
             })
 
-    from storage import supabase
-
     def _insert():
-        supabase.table(MEMORY_TABLE).upsert(rows, on_conflict="user_id,content").execute()
+        from storage import execute_batch, _stamp
+        stamp = _stamp()
+        statements = []
+        for row in rows:
+            statements.append((
+                f"INSERT INTO {MEMORY_TABLE} "
+                f"(user_id, kind, content, embedding, embed_model, embed_dim, "
+                f"source, created_at, updated_at) "
+                f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                f"ON CONFLICT(user_id, content) DO UPDATE SET "
+                f"embedding = excluded.embedding, "
+                f"embed_model = excluded.embed_model, "
+                f"updated_at = excluded.updated_at, "
+                f"source = excluded.source",
+                (row["user_id"], row["kind"], row["content"],
+                 _vector_literal(row["embedding"]), row["embed_model"],
+                 row["embed_dim"], row.get("source"), stamp, stamp)
+            ))
+        execute_batch(statements)
 
     try:
         await asyncio.to_thread(_insert)
@@ -547,14 +640,13 @@ async def forget_memories(user_id: str, text: str) -> int:
     text = (text or "").strip()
     if not text:
         return 0
-    from storage import supabase
+    from storage import query, execute
 
     try:
-        rows = (supabase.table(MEMORY_TABLE)
-                .select("id,content")
-                .eq("user_id", str(user_id))
-                .ilike("content", f"%{text}%")
-                .execute().data or [])
+        rows = query(
+            f"SELECT id, content FROM {MEMORY_TABLE} "
+            f"WHERE user_id = ? AND lower(content) LIKE ?",
+            (str(user_id), f"%{text.lower()}%"))
     except Exception as exc:
         print(f"could not find memories to forget: {exc}")
         return 0
@@ -564,9 +656,10 @@ async def forget_memories(user_id: str, text: str) -> int:
 
     ids = [r["id"] for r in rows]
     try:
+        marks = ",".join("?" for _ in ids)
         await asyncio.to_thread(
-            lambda: supabase.table(MEMORY_TABLE).delete().in_("id", ids).execute()
-        )
+            lambda: execute(
+                f"DELETE FROM {MEMORY_TABLE} WHERE id IN ({marks})", ids))
     except Exception as exc:
         print(f"could not forget memories: {exc}")
         return 0
@@ -580,13 +673,13 @@ async def prune_memories(user_id: str, cap: int = None) -> int:
     The rest go, oldest and least used first.
     """
     cap = cap or MEMORY_CAP
-    from storage import supabase
+    from storage import query, execute
 
     try:
-        rows = (supabase.table(MEMORY_TABLE)
-                .select("id,use_count,last_used_at,created_at")
-                .eq("user_id", str(user_id))
-                .execute().data or [])
+        rows = query(
+            f"SELECT id, use_count, last_used_at, created_at FROM {MEMORY_TABLE} "
+            f"WHERE user_id = ?",
+            (str(user_id),))
     except Exception:
         return 0
 
@@ -603,9 +696,10 @@ async def prune_memories(user_id: str, cap: int = None) -> int:
     if not doomed:
         return 0
     try:
+        marks = ",".join("?" for _ in doomed)
         await asyncio.to_thread(
-            lambda: supabase.table(MEMORY_TABLE).delete().in_("id", doomed).execute()
-        )
+            lambda: execute(
+                f"DELETE FROM {MEMORY_TABLE} WHERE id IN ({marks})", doomed))
     except Exception as exc:
         print(f"could not prune memories: {exc}")
         return 0
@@ -618,16 +712,19 @@ async def reembed_stale_memories(user_id: str = None) -> int:
     Vectors from different models are not comparable, so a model change
     leaves the old rows useless. This re-embeds them in place.
     """
-    from storage import supabase
-
     model = await active_model()
     try:
-        query = (supabase.table(MEMORY_TABLE)
-                 .select("id,user_id,kind,content,source")
-                 .neq("embed_model", model))
+        from storage import query as db_query
         if user_id:
-            query = query.eq("user_id", str(user_id))
-        rows = query.execute().data or []
+            rows = db_query(
+                f"SELECT id, user_id, kind, content, source FROM {MEMORY_TABLE} "
+                f"WHERE embed_model != ? AND user_id = ?",
+                (model, str(user_id)))
+        else:
+            rows = db_query(
+                f"SELECT id, user_id, kind, content, source FROM {MEMORY_TABLE} "
+                f"WHERE embed_model != ?",
+                (model,))
     except Exception as exc:
         print(f"could not list stale memories: {exc}")
         return 0
@@ -648,23 +745,14 @@ async def reembed_stale_memories(user_id: str = None) -> int:
         return 0
 
     def _update():
-        # One request per row would be hundreds of round trips, so the rows
-        # are written with a single upsert.
-        payload = []
+        from storage import execute, _stamp
+        stamp = _stamp()
         for row, vector in zip(rows, vectors):
-            payload.append({
-                "id": row["id"],
-                "user_id": row.get("user_id"),
-                "kind": row.get("kind") or "fact",
-                "content": row["content"],
-                "embedding": vector,
-                "embed_model": model,
-                "embed_dim": EMBED_DIM,
-                "source": row.get("source"),
-            })
-        for start in range(0, len(payload), 50):
-            supabase.table(MEMORY_TABLE).upsert(
-                payload[start:start + 50], on_conflict="id").execute()
+            execute(
+                f"UPDATE {MEMORY_TABLE} SET embedding = ?, embed_model = ?, "
+                f"embed_dim = ?, source = ?, updated_at = ? WHERE id = ?",
+                (_vector_literal(vector), model, EMBED_DIM,
+                 row.get("source"), stamp, row["id"]))
 
     try:
         await asyncio.to_thread(_update)
@@ -764,7 +852,7 @@ _SELF_CAPABILITY_RE = re.compile(
 # The state of a tool, service or credential. These go stale between deploys.
 _TOOL_STATE_RE = re.compile(
     r"\b(?:kaggle|sandbox|daytona|piston|api|token|credential|network|internet|"
-    r"web[_ ]?search|wolfram|supabase|hugging\s?face|hub|code\s+tool|tools?)\b"
+    r"web[_ ]?search|wolfram|database|turso|hugging\s?face|hub|code\s+tool|tools?)\b"
     r"[^.]{0,80}?"
     r"\b(?:is|are|was|were|be|been|being|works?|working|blocked|available|"
     r"configured|installed|reachable|usable|functional|broken|down|expired|"
@@ -1092,18 +1180,15 @@ async def build_impressions(scopes: list[str], speaker=None,
     scope_keys = [str(s) for s in (scopes or []) if s]
     notes = []
     try:
-        from storage import supabase
+        from storage import query as db_query
 
         for scope in scope_keys:
-            resp = await asyncio.to_thread(
-                lambda s=scope: supabase.table(MEMORY_TABLE)
-                .select("kind,content")
-                .eq("user_id", s)
-                .order("created_at", desc=True)
-                .limit(400)
-                .execute()
-            )
-            for row in (resp.data or []):
+            rows = await asyncio.to_thread(
+                lambda s=scope: db_query(
+                    f"SELECT kind, content FROM {MEMORY_TABLE} "
+                    f"WHERE user_id = ? ORDER BY created_at DESC LIMIT 400",
+                    (s,)))
+            for row in (rows or []):
                 content = (row.get("content") or "").strip()
                 if content:
                     notes.append((row.get("kind", "fact"), content))

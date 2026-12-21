@@ -21,7 +21,7 @@ from _env import ROOT, need  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
-need("SUPABASE_KEY", "NVIDIA_API_KEY")
+need("NVIDIA_API_KEY")
 
 
 from config import is_detached  # noqa: E402
@@ -84,15 +84,13 @@ async def main():
     check("the memory was stored", written, 1)
 
     # Where did it actually land?
-    from storage import supabase
+    from storage import query as db_query
 
-    resp = await asyncio.to_thread(
-        lambda: supabase.table("memories")
-        .select("user_id,content")
-        .like("content", f"%{STAMP}%")
-        .execute()
+    rows = await asyncio.to_thread(
+        lambda: db_query(
+            "SELECT user_id, content FROM memories WHERE content LIKE ?",
+            (f"%{STAMP}%",))
     )
-    rows = resp.data or []
     landed = sorted({str(r.get("user_id")) for r in rows})
     check("it landed in the secrets scope and nowhere else",
           landed, [channel_scope(SECRETS)])
@@ -129,24 +127,26 @@ async def main():
 
     await db_add_message(secrets_plan.primary, "user",
                          f"{STAMP}: something said in the secrets room")
-    resp = await asyncio.to_thread(
-        lambda: supabase.table("conversation_history")
-        .select("user_id,content")
-        .like("content", f"%{STAMP}%")
-        .execute()
+    rows = await asyncio.to_thread(
+        lambda: db_query(
+            "SELECT user_id, content FROM conversation_history "
+            "WHERE content LIKE ?",
+            (f"%{STAMP}%",))
     )
-    landed = sorted({str(r.get("user_id")) for r in (resp.data or [])})
+    landed = sorted({str(r.get("user_id")) for r in rows})
     check("the conversation landed in the secrets scope and nowhere else",
           landed, [channel_scope(SECRETS)])
 
     # Clean up, so the test leaves nothing behind.
+    from storage import execute as db_execute
+
     await asyncio.to_thread(
-        lambda: supabase.table("memories")
-        .delete().like("content", f"%{STAMP}%").execute()
+        lambda: db_execute("DELETE FROM memories WHERE content LIKE ?",
+                           (f"%{STAMP}%",))
     )
     await asyncio.to_thread(
-        lambda: supabase.table("conversation_history")
-        .delete().like("content", f"%{STAMP}%").execute()
+        lambda: db_execute("DELETE FROM conversation_history "
+                           "WHERE content LIKE ?", (f"%{STAMP}%",))
     )
 
     await test_a_test_room_contributes_nothing()

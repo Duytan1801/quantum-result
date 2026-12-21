@@ -19,7 +19,7 @@ from _env import ROOT, need  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
-need("SUPABASE_KEY", "NVIDIA_API_KEY")
+need("NVIDIA_API_KEY")
 
 # Some of the checks write files: the file tools, and the Kaggle
 # carry-over. They do it in a scratch directory, so that a test run
@@ -127,7 +127,7 @@ PATTERNS = {
     "nvidia key": r"nvapi-[A-Za-z0-9_-]{30,}",
     "github pat": r"github_pat_[A-Za-z0-9_]{20,}",
     "discord token": r"MTU2OTY0NDU1[A-Za-z0-9._-]{20,}",
-    "supabase key": r"sb_secret_[A-Za-z0-9_]{20,}",
+    "turso db token": r"(?:TURSO_AUTH_TOKEN|TURSO_KEY)\s*=\s*eyJ[A-Za-z0-9_\-]{20,}",
 }
 
 leaks = []
@@ -368,6 +368,11 @@ check_true("#model is not", not is_detached(MODEL_CHANNEL))
 _tracker = ChannelTracker()
 _tracker.note(MODEL_CHANNEL, "1499211380052721684")
 _tracker.note(MODEL_CHANNEL, "909453181916938301")
+
+from _env import seed_history as _seed_history  # noqa: E402
+
+asyncio.run(_seed_history("channel:1569657875368902666"))
+asyncio.run(_seed_history("1499211380052721684"))
 
 _detached = asyncio.run(scope_plan(SECRETS_CHANNEL, "1499211380052721684",
                                     tracker=_tracker))
