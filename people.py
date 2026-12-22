@@ -236,6 +236,24 @@ def replies_to_bot(message, bot_message_ids) -> bool:
     return message_id in bot_message_ids
 
 
+def mentioned_others(message, bot_user_id):
+    """Ids of OTHER users this message @-mentions, excluding this bot's own id.
+
+    A mention of another id means the words are addressed to that user -
+    in a room with other bots in it, a question asked of the other bot is
+    not a question for this one, however much it reads like one. Role
+    mentions (<@&id>) are ignored: they name a group, not a person, and
+    the bot may be in it.
+    """
+    if not bot_user_id:
+        return []
+    import re
+
+    content = getattr(message, "content", "") or ""
+    own = str(bot_user_id)
+    return [i for i in re.findall(r"<@!?(\d+)>", content) if i != own]
+
+
 def names_in(text: str, names) -> tuple[str, ...]:
     """Which of these names the message actually uses.
 

@@ -62,7 +62,8 @@ from dataclasses import dataclass
 import modelcall
 import re
 from people import (addresses_bot, kinship_address, mentioned,
-                    name_collisions, names_in, replies_to_bot)
+                    mentioned_others, name_collisions, names_in,
+                    replies_to_bot)
 
 # The classifier's answer is cached by message id: the same message is
 # looked at twice - once before the channel lock and once after it - and
@@ -811,6 +812,18 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
 
     if replies_to_bot(message, bot_message_ids):
         return Decision(True, "replying to the bot")
+
+    # The room has other bots in it. NeoChatty answers half of it; when a
+    # human asks NeoChatty a question, our bot answering over it is the
+    # yapping the room complained about. A message whose only @-mentions
+    # are somebody else is headed for them - settled in code, because the
+    # model cannot tell whose id it is looking at. A mention of us was
+    # already caught above; anything left that names somebody else is
+    # theirs.
+    if mentioned_others(message, bot_user_id):
+        return Decision(False,
+                        "addressed to someone else, not the bot",
+                        shape="aside")
 
     # A follow-up in a thread the bot is in the middle of.
     #

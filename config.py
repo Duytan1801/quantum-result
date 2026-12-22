@@ -96,6 +96,23 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 GROQ_API_URL = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
+# --- Discord egress (the shared-IP problem) --------------------------------
+#
+# Render's free tier sends every outbound request from an IP shared with
+# thousands of other tenants. When any of them get Discord rate-limited,
+# Cloudflare bans that whole IP and this bot's logins die with it -
+# "429 Too Many Requests (error code: 0)", even though this bot alone is
+# making a handful of calls an hour. It is not something the bot's own
+# traffic can fix; the egress IP has to be clean.
+#
+# DISCORD_PROXY routes ALL Discord traffic (REST and the gateway
+# websocket - discord.py applies the proxy to both) through a relay whose
+# IP is not the banned one, so the bot can stay on Render. Leave it empty
+# to talk to Discord directly. DISCORD_PROXY_AUTH is "user:pass" for a
+# proxy that requires auth; most do not.
+DISCORD_PROXY = os.getenv("DISCORD_PROXY", "").strip()
+DISCORD_PROXY_AUTH = os.getenv("DISCORD_PROXY_AUTH", "").strip()
+
 # --- Third-party services -------------------------------------------------
 # Daytona provides the sandboxed code execution backend (replaces Piston,
 # whose public API became whitelist-only in February 2026).

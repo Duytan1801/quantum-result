@@ -85,11 +85,27 @@ intents.typing = True
 # the only thing that can ping is a person the message is actually
 # addressed to. The per-message allowed_mentions in discord_utils works
 # out who that is.
+# Route Discord through a clean-IP relay when one is configured. Render's
+# shared egress IP gets banned by Cloudflare because of other tenants, so
+# DISCORD_PROXY lets the bot stay on Render while its Discord traffic
+# (REST and the gateway websocket) leaves from an IP that is not banned.
+# Empty means talk to Discord directly, as before. See config.py.
+_bot_options = {}
+if config.DISCORD_PROXY:
+    import aiohttp
+
+    _bot_options["proxy"] = config.DISCORD_PROXY
+    if config.DISCORD_PROXY_AUTH:
+        _u, _, _p = config.DISCORD_PROXY_AUTH.partition(":")
+        _bot_options["proxy_auth"] = aiohttp.BasicAuth(_u, _p)
+    print(f"discord: routing through proxy {config.DISCORD_PROXY}")
+
 bot = commands.Bot(
     command_prefix="!",
     intents=intents,
     allowed_mentions=discord.AllowedMentions(
         users=True, roles=False, everyone=False, replied_user=True),
+    **_bot_options,
 )
 
 # Who has spoken in each channel. A channel with two or more people in it is

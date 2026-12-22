@@ -1020,6 +1020,74 @@ def test_the_deciding_model_is_asked_about_the_right_messages():
                "single word NO_REPLY" in note)
 
 
+async def test_an_id_mention_settles_who_the_message_is_for():
+    print()
+    print("=" * 70)
+    print("AN ID MENTION SETTLES WHO THE MESSAGE IS FOR")
+    print("=" * 70)
+
+    import presence
+    from people import mentioned_others
+
+    class M:
+        def __init__(self, text, author_id="1499211380052721684"):
+            self.content = text
+            self.id = str(abs(hash(text)) % 999999)
+            self.author = type("A", (), {"bot": False, "id": author_id,
+                                         "name": "Lain",
+                                         "display_name": "Lain"})()
+            self.reference = None
+
+    # The helper: somebody else's id means the words are addressed to them.
+    check("no mentions at all",
+          mentioned_others(M("hello there"), "1569644550899630112"), [])
+    check("a mention of somebody else is somebody else",
+          mentioned_others(M("<@1149116503006924850> how is the market"),
+                           "1569644550899630112"),
+          ["1149116503006924850"])
+    check("a mention of us is not somebody else",
+          mentioned_others(M("<@1569644550899630112> hi"),
+                           "1569644550899630112"), [])
+    check("a bang-mention of us is not somebody else",
+          mentioned_others(M("<@!1569644550899630112> hi"),
+                           "1569644550899630112"), [])
+    check("ours and theirs together: theirs is still reported",
+          mentioned_others(M("<@1149116503006924850> and <@1569644550899630112>"),
+                           "1569644550899630112"),
+          ["1149116503006924850"])
+    check("a role mention is a group, not a person",
+          mentioned_others(M("<@&123456789> team"), "1569644550899630112"), [])
+
+    # Integration: the gate refuses before the model is asked - the
+    # room has another bot in it (NeoChatty), and questions asked of it
+    # were being answered by this one.
+    roster = [{"id": "909453181916938301", "name": "jade_m8", "plain": "jade_m8"},
+              {"id": "1499211380052721684", "name": "Lain", "plain": "Lain"}]
+
+    async def go(text):
+        return await presence.decide(
+            M(text), is_dm=False, shared=True,
+            bot_user_id="1569644550899630112", bot_names=("lain", "lain2"),
+            bot_message_ids=set(), chat_on=True, roster=roster,
+            author_name="Lain", roster_line="jade_m8, Lain",
+            bot_name="Lain", recent=[], reply_to="",
+            bot_spoke_seconds=None, awaiting_reply_seconds=None,
+            final=True, cache_extra=f"men:{abs(hash(text)) % 9999}")
+
+    for text in ("<@1149116503006924850> how is the market",
+                 "<@1149116503006924850> why are math people like this",
+                 "hey <@1149116503006924850> summarize the thread"):
+        decision = await go(text)
+        check_true(f"{text[:44]!r} is refused by the gate",
+                   not decision.reply and not decision.wait)
+        check_true("and the reason names the other addressee",
+                   "someone else" in decision.reason)
+    # and a message mentioning our bot still reaches the answer path
+    decision = await go("<@1569644550899630112> hi")
+    check_true("mentioning us is still answerable",
+               decision.reply)
+
+
 def test_a_kinship_term_settles_who_the_message_is_for():
     print()
     print("=" * 70)
@@ -1205,6 +1273,7 @@ async def run_tests():
     test_the_room_writes_its_questions_in_contractions()
     test_the_gate_in_front_of_the_deciding_model()
     test_the_deciding_model_is_asked_about_the_right_messages()
+    await test_an_id_mention_settles_who_the_message_is_for()
     test_a_kinship_term_settles_who_the_message_is_for()
 
     print()
