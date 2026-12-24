@@ -86,11 +86,16 @@ _CLASSIFIER_TOKENS = int(os.getenv("PRESENCE_CLASSIFIER_TOKENS", "4"))
 # down, not for a provider that is busy for one second, and the wait is
 # short enough that the person has not noticed it.
 #
-# A failure that a wait can fix is waited out for as long as it takes -
-# a 429 or a service that is full clears on its own. A failure that no
-# wait can fix (a bad key, a model that does not exist) is given up on at
-# once, so the scanner falls through to the next model.
+# A failure that a wait can fix is waited out - a 429 or a full service
+# clears on its own - but only for a few waits (_MAX_RATE_LIMIT_WAITS),
+# after which the scanner gives up and the bot stays quiet. An unbounded
+# wait hangs the turn forever. A failure no wait can fix (a bad key, a
+# model that does not exist) is given up on at once, so the scanner
+# falls through to the next model.
 _RETRY_DELAY = float(os.getenv("PRESENCE_RETRY_DELAY", "5.0"))
+# How many times the scanner/lookup may wait out a rate limit before
+# giving up. Unbounded, it hangs the turn forever.
+_MAX_RATE_LIMIT_WAITS = int(os.getenv("PRESENCE_MAX_RATE_LIMIT_WAITS", "3"))
 
 # How long to wait when a message looks unfinished. Long enough for the
 # rest of a sentence to arrive, short enough that the person does not
@@ -648,7 +653,7 @@ async def classify_reply(text: str, *, author_name: str, roster_line: str,
     # "A1".
     for model in models:
         tokens = _CLASSIFIER_TOKENS
-        waited = False
+        waited = 0
         while True:
             try:
                 content = await modelcall.complete(
@@ -658,16 +663,20 @@ async def classify_reply(text: str, *, author_name: str, roster_line: str,
                     max_tokens=tokens)
             except Exception as exc:
                 if _rate_limited(exc):
-                    # Busy, not broken: wait and ask again, for as long as
-                    # it takes. A rate limit clears in seconds and a full
-                    # service clears in a minute, and the alternative -
-                    # giving up - means the message is never answered at
-                    # all, because the scanner is what decides whether it
-                    # was meant for the bot.
-                    if not waited:
-                        waited = True
+                    # Busy, not broken - but not patient beyond reason
+                    # either: an unbounded wait here hangs the whole turn
+                    # in silence, and a room that hears nothing decides
+                    # the bot is dead. Give up after a few waits and let
+                    # the model be asked no more (the caller treats a
+                    # failed scan as "stay quiet", which is the safe
+                    # default).
+                    if waited >= _MAX_RATE_LIMIT_WAITS:
+                        print(f"the scanner is still rate-limited after "
+                              f"{waited} waits; giving up on this message")
+                        return None
+                    waited += 1
                     print(f"the scanner is busy ({str(exc)[:80]}), trying "
-                          f"again in {_RETRY_DELAY}s")
+                          f"again in {_RETRY_DELAY}s ({waited}/{_MAX_RATE_LIMIT_WAITS})")
                     await asyncio.sleep(_RETRY_DELAY)
                     continue
                 print(f"presence classifier failed on {model}: {exc}")
@@ -739,7 +748,7 @@ async def needs_lookup(text: str) -> bool:
 
     prompt = _LOOKUP_PROMPT.replace("{text}", (text or "")[:1000])
     for model in models:
-        waited = False
+        waited = 0
         while True:
             try:
                 content = (await modelcall.complete(
@@ -749,12 +758,16 @@ async def needs_lookup(text: str) -> bool:
                     max_tokens=4) or "").strip().upper()
             except Exception as exc:
                 if _rate_limited(exc):
-                    # Busy, not broken: wait and ask again, for as long as
-                    # it takes.
-                    if not waited:
-                        waited = True
+                    # Bounded, exactly like the scanner above - an
+                    # unbounded wait here hangs the turn the same way.
+                    if waited >= _MAX_RATE_LIMIT_WAITS:
+                        print(f"the lookup check is still rate-limited after "
+                              f"{waited} waits; giving up on this lookup")
+                        return False
+                    waited += 1
                     print(f"the lookup check is busy ({str(exc)[:80]}), "
-                          f"trying again in {_RETRY_DELAY}s")
+                          f"trying again in {_RETRY_DELAY}s "
+                          f"({waited}/{_MAX_RATE_LIMIT_WAITS})")
                     await asyncio.sleep(_RETRY_DELAY)
                     continue
                 print(f"lookup check failed on {model}: {exc}")

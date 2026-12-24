@@ -2464,6 +2464,29 @@ is what the supervisor and this send path now do.
 Verified with a fake client: a send that 429s twice is delivered on the
 third attempt, and no `.typing()` call remains in `main.py`.
 
+### The bot reaches Discord through a WARP tunnel, not Render's shared IP
+
+Render's free tier shares one outbound IP among thousands of tenants, and
+Cloudflare rate-limits that IP by address - so the bot gets 429s it has
+done nothing to deserve and drops off Discord for minutes at a time. The
+fix is a different egress IP, and the free way to get one is Cloudflare's
+own WARP network: a userspace WireGuard client runs inside the container
+(`wireproxy`, a static Go binary - no kernel support, no root), and all
+of the bot's Discord traffic goes out through it.
+
+* `start.sh` starts the tunnel before the bot and waits for it to listen.
+* The tunnel's private key is a Render secret (`WARP_PRIVATE_KEY`); the
+  public parameters live in `render.yaml`. Nothing is committed.
+* `main.py` probes the tunnel at startup (`_resolve_discord_route`):
+  one unauthenticated call to Discord's public gateway endpoint through
+  the proxy. If it answers 200 the bot routes Discord through the
+  tunnel (`/health` shows `route: warp`); if not, the bot falls straight
+  back to the direct route it has always used - a broken tunnel can
+  never leave the bot worse off than before.
+* Discord's edge is Cloudflare, so this is not a guarantee - but an IP
+  shared by machines innocent of abuse is better than one shared with
+  thousands of other bots.
+
 ### The typing indicator is back, in the shape that cannot abort a reply
 
 It was deleted once, and rightly: `async with channel.typing()` runs a loop

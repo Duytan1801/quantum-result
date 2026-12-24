@@ -875,6 +875,7 @@ def health():
     body = {
         "ok": ok,
         "discord": "connected" if ok else "not connected",
+        "route": DISCORD_ROUTE,
         "on_ready_at": READY.get("at"),
         "login_tries": waits,
     }
@@ -3203,6 +3204,58 @@ def _login_wait(exc: Exception, elapsed: float) -> float:
 
 LAST_LOGIN = {"error": "", "tries": 0, "at": ""}
 
+# Which way the bot reaches Discord. "direct" is how it has always talked
+# to Discord; "warp" is the tunnel through Cloudflare's network, which
+# gives it an egress IP that is not the banned shared one. The value is
+# set once, at startup, by _resolve_discord_route, and reported on
+# /health so the route is visible without digging through logs.
+DISCORD_ROUTE = "direct"
+
+
+def _resolve_discord_route() -> None:
+    """Decide how the bot reaches Discord, before it logs in.
+
+    Render shares one outbound IP among thousands of tenants, and Discord
+    rate-limits that IP by address, so the bot intermittently cannot log
+    in at all. When DISCORD_PROXY is set, Discord traffic goes through
+    that proxy instead - in production, a local WARP tunnel (see
+    start.sh) whose egress is a different, uncontended IP.
+
+    The proxy is only kept if it demonstrably reaches Discord: one cheap,
+    unauthenticated call to the public gateway endpoint through the
+    proxy. If that fails - tunnel not up yet, or Discord refuses the
+    tunnel's address - the bot falls back to the direct route it has
+    always used, so this can never make things worse than they were.
+    """
+    global DISCORD_ROUTE
+
+    proxy = (os.environ.get("DISCORD_PROXY") or "").strip()
+    if not proxy:
+        DISCORD_ROUTE = "direct"
+        print("discord: direct connection (DISCORD_PROXY not set)")
+        return
+
+    try:
+        import httpx
+
+        with httpx.Client(proxy=proxy, timeout=20.0) as client:
+            resp = client.get("https://discord.com/api/v10/gateway")
+        print(f"discord: proxy check answered HTTP {resp.status_code}")
+        if resp.status_code == 200:
+            DISCORD_ROUTE = "warp"
+            print(f"discord: routing through {proxy}")
+            return
+        print(f"discord: proxy returned {resp.status_code} - going direct")
+    except Exception as exc:
+        print(f"discord: proxy check failed ({exc}) - going direct")
+
+    # Fall back to exactly how the bot was built before any proxy
+    # existed: straight to Discord. httpx's proxy here is per-request;
+    # discord.py keeps its own reference, so clear it.
+    bot.http.proxy = None
+    bot.http.proxy_auth = None
+    DISCORD_ROUTE = "direct (proxy failed)"
+
 
 async def _run_bot():
     """One supervisor loop: login (bounded) -> connect (ready bounded).
@@ -3235,6 +3288,7 @@ async def _run_bot():
       is spaced by the backoff first, so restarts cannot hammer Discord.
     """
     token = os.environ["DISCORD_TOKEN"]
+    _resolve_discord_route()
     waited = 0.0
     outage_reported = False
     while True:
