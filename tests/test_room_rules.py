@@ -1180,8 +1180,12 @@ def test_a_reaction_is_not_a_turn_for_the_bot():
         check_true(f"{text!r} is a reaction", algorithm.is_reaction(text))
     for text in ("What is markov inequality", "cho lain vào thì sao",
                  "can you check on the plots?", "how can jade is so so cute",
-                 "what happened to the bank and the KHR?", "=))))???"):
+                 "what happened to the bank and the KHR?"):
         check_true(f"{text!r} is not", not algorithm.is_reaction(text))
+    # A face carrying question marks is still a face, not a question:
+    # the old "?" escape let "=))))???" through to the model.
+    check_true("'=))))???' is still a reaction",
+               algorithm.is_reaction("=))))???"))
 
     # And it is wired into the answering path before the scanner.
     import inspect

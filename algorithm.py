@@ -69,15 +69,19 @@ def is_reaction(text: str) -> bool:
     raw = (text or "").strip()
     if not raw:
         return True
-    if "?" in raw:
-        return False
-    if _EMOJI.match(raw):
+    # A face or emoji can carry trailing punctuation - "=))))???" is
+    # still a face, not a question. Check the shape before the "?"
+    # escape for real words.
+    face_body = raw.rstrip("?!.,; ")
+    if _EMOJI.match(face_body):
         return True
-    if _FACE.match(raw):
+    if _FACE.match(face_body):
         return True
     words = [w.lower().strip(".,!") for w in _WORD_REACTION.findall(raw)]
     if not words:
         return True
+    if "?" in raw:
+        return False
     return all(w in REACTIONS for w in words)
 
 

@@ -262,12 +262,30 @@ async def main_probe():
     # With the switch on, the model is given the whole room and says for
     # itself - and when it says nothing, nothing is said.
     #
-    # But only for a message that could be a question or a request. The
-    # gate in front of the deciding model is what stops the bot answering
-    # every laugh in the room: measured over the real room, the deciding
-    # model answered ":)))???" and "Lol" - the exact thing the room
-    # complained about ("stop ur gibbering"). "mệt quá đi" is a remark
-    # and not a question, so it never gets that far.
+    # The gate in front of it is language-independent: no list of English
+    # question words, which muted Vietnamese requests that had no "?" or
+    # English question word. What stays out is what cannot be a turn -
+    # reactions, faces, bare emojis, commands, and messages addressed to
+    # another bot. "=))))???" and "Lol" are caught there, while a real
+    # remark like "mệt quá đi" can be read and refused by the model
+    # itself, which is what keeps the room from being muted by a word list.
+    VERDICTS["=))))???"] = presence.Decision(
+        False, "a reaction, not a turn for the bot", shape="aside")
+    main.MODEL_DECIDES = True
+    AGENT_CALLS.clear()
+    AGENT_SILENT.append(True)
+    try:
+        message = FakeMessage("=))))???", DAMIAN)
+        await main.on_message(message)
+    finally:
+        AGENT_SILENT.clear()
+        main.MODEL_DECIDES = False
+    check("a face with a question mark does not reach the deciding model",
+          len(AGENT_CALLS), 0)
+    check("and nothing was said", len(message.channel.sent), 0)
+
+    # A Vietnamese remark with no question word can now reach the model,
+    # which reads the room and decides to stay quiet.
     main.MODEL_DECIDES = True
     AGENT_CALLS.clear()
     AGENT_SILENT.append(True)
@@ -277,8 +295,9 @@ async def main_probe():
     finally:
         AGENT_SILENT.clear()
         main.MODEL_DECIDES = False
-    check("a remark does not reach the deciding model", len(AGENT_CALLS), 0)
-    check("and nothing was said", len(message.channel.sent), 0)
+    check("a Vietnamese remark can reach the deciding model",
+          len(AGENT_CALLS), 1)
+    check("and still say nothing when it should", len(message.channel.sent), 0)
 
     # A question does reach it. The room complained that "Did u read all
     # my message" was never answered, and that the bot then stayed quiet

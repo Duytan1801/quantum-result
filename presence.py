@@ -854,24 +854,13 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
     # it and never gets here - so this catches follow-ups and not
     # reactions, which is the whole difference between this and the
     # "stop ur gibbering" complaint.
-    if (bot_spoke_seconds is not None
-            and 0 <= bot_spoke_seconds < FOLLOW_UP_SECONDS
-            and not reply_to):
-        # And it has to be a question whose point is the sentence. Two
-        # tests, and both are needed: the gate says whether it is a
-        # question at all - a message with no letters in it is a face
-        # even when it ends in "?" - and the first word says whether the
-        # question is the point. "can" as a modal inside a Vietnamese
-        # sentence is neither. Measured on the labelled set: allowing a
-        # request word anywhere caught "v la h chi can cho them nguoi
-        # approve", and allowing only "?" caught "=))))???".
-        words = (text or "").lower().split()
-        if (words and question_shaped(text)
-                and (words[0].strip(".,!?") in _QUESTION_WORDS
-                     or "?" in text)):
-            return Decision(True, "it goes on what the bot was just saying",
-                            shape="question")
-
+    # Follow-ups after the bot spoke are decided by the scanner, not by a
+    # keyword list: _classifier_prompt already hands it bot_spoke_seconds,
+    # _CLASSIFIER_COOLDOWN_RULE and the last few lines of the room, and its
+    # rules cover both languages. A deterministic shortcut here used to
+    # require an English question word at the front of the sentence, so
+    # Vietnamese follow-ups and "Thêm 10 cái nữa" were muted while
+    # "=))))???" with a question mark slipped through.
     # Some of the bot's names may also be somebody else's name in this
     # room - the bot is "lain2" and one of the people is called "Lain".
     # Those names cannot be used as an address on their own, or the bot
@@ -920,19 +909,15 @@ async def decide(message, *, is_dm: bool, shared: bool, bot_user_id=None,
                             f"to the bot",
                             shape="aside")
 
-    # Stage 1 of the algorithm: a message that is only a reaction is an
-    # answer to somebody else, not a turn for the bot. It never reaches the
-    # scanner - a consultant does not reply to `yes` as if it had been
-    # asked a question, and a bot that does reads like it is answering
-    # voices in its head.
-    try:
-        import algorithm
+    # A reaction is an acknowledgement to somebody else, not a turn
+    # for the bot - faces, laughs, emojis and short acknowledgements in
+    # either language. Settled in code before the scanner, because the
+    # scanner can read a row of punctuation with a "?" as a question.
+    import algorithm
 
-        if algorithm.is_reaction(text):
-            return Decision(False, "a reaction, not a turn for the bot",
-                            shape="aside")
-    except Exception:
-        pass
+    if algorithm.is_reaction(text):
+        return Decision(False, "a reaction, not a turn for the bot",
+                        shape="aside")
 
     # Nothing structural. Let the model read the room.
     hits = names_in(text, bot_names)

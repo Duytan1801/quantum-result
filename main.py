@@ -31,8 +31,10 @@ from people import (
     roster_from_messages,
     roster_line,
 )
-from presence import (ChannelTracker, WAIT_SECONDS, channel_scope, decide,
-                      question_shaped)
+import algorithm
+from people import mentioned_others
+from presence import (ChannelTracker, WAIT_SECONDS, channel_scope,
+                      decide, question_shaped)
 from scopes import scope_plan
 import schedule as schedule_module
 from config import (ANSWER_RETRY_ATTEMPTS, ANSWER_RETRY_DELAY,
@@ -2940,9 +2942,18 @@ async def on_message(message):
             # bot. So the model is asked, not obeyed.
             #
             # A reply to the bot is not asked either. It is told to answer.
+            # Whether the answering model gets a look is decided by what
+            # this message IS NOT - not a reaction, not a command, not
+            # addressed to another bot - rather than by a list of English
+            # question words. This room writes Vietnamese without accents,
+            # contractions and no punctuation ("Các công thức trick",
+            # "Thêm 10 cái nữa", "Chi v"), and every keyword whitelist
+            # muted those messages before any model ever saw them.
             model_decides = False
             if (_model_decides(chat_on) and not decision.reply
-                    and not for_me and question_shaped(content)):
+                    and not for_me and not content.startswith("!")
+                    and not algorithm.is_reaction(content)
+                    and not mentioned_others(message, bot.user.id)):
                 model_decides = True
 
             if not decision.reply and not model_decides and not for_me:
