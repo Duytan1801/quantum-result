@@ -1456,6 +1456,40 @@ check_true("the current subject is still there",
 check_true("a detector-facing timed line is tolerated by _balanced",
            len(proactive._balanced(_old_lines)) == 3)
 
+# Context improvements: who is actually active now, and whether the
+# bot's own unprompted lines have been ignored. Both are cheap facts the
+# tick already knows; until now the model was never told either, so it
+# opened new conversations into a room that had stopped answering and
+# aimed lines at people who had not spoken in days.
+_ctx_now = _time.time()
+_ctx_lines = [
+    ("jade_m8", "exam last week", _ctx_now - 5 * _day),
+    ("Damian", "vợ t mới bị liệt rồi lain", _ctx_now - 180),
+]
+_ctx = proactive._context_text(
+    channel_name="model", people="Lain, jade_m8",
+    lines=_ctx_lines, now=_ctx_now, idle_minutes=3,
+    ignored=2)
+check_true("recent activity names only those who spoke recently",
+           "Recently active (last 15 min): Damian." in _ctx
+           and "jade_m8" not in _ctx.split("Recently active")[1].split(".")[0])
+check_true("the model is told its unprompted lines went unanswered",
+           "2 unprompted conversations in a row with no answer" in _ctx)
+_ctx2 = proactive._context_text(
+    channel_name="model", people="Lain, jade_m8",
+    lines=_ctx_lines, now=_ctx_now, idle_minutes=3, ignored=0)
+check_true("with no ignored lines there is no unanswered warning",
+           "unprompted conversations" not in _ctx2)
+
+# The line-writing prompt takes the same timed lines without crashing and
+# states the current time.
+from prompts import build_proactive_turn
+_turn = build_proactive_turn(bot_name="Lain", lines=_ctx_lines)
+check_true("the line-writing context carries the current time",
+           "Current local time:" in _turn)
+check_true("and the age of each room line", "[5d ago]" in _turn
+           and "[3m ago]" in _turn)
+
 print()
 print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")

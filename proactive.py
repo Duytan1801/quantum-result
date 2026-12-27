@@ -1426,7 +1426,7 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                         lines, now: float, news=None,
                         idle_minutes=None, subjects=(), avoid: str = "",
                         reads=(),
-                        stamps=()) -> tuple[str, str, str, int, str]:
+                        stamps=(), ignored: int = 0) -> tuple[str, str, str, int, str]:
     """Does the bot have something it wants to say?
 
     The small model reads the room and answers with one of the three
@@ -1450,7 +1450,7 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                              lines=lines, now=now, news=news,
                              idle_minutes=idle_minutes,
                              subjects=subjects,
-                             stamps=stamps)
+                             stamps=stamps, ignored=ignored)
     prompt = MOMENT_PROMPT.format(bot_name=bot_name, people=people,
                                    context=context)
     # Only the subjects that are still fresh count as "already brought
@@ -1617,7 +1617,7 @@ def _ended_subject(subject: str, when, now: float) -> bool:
 
 def _context_text(*, channel_name: str, people: str, lines, now: float,
                   news=None, idle_minutes=None, subjects=(),
-                  stamps=()) -> str:
+                  stamps=(), ignored: int = 0) -> str:
     """The structured context the moment-decision reads.
 
     Every line carries when it was said, so a remark from five days ago
@@ -1642,6 +1642,31 @@ def _context_text(*, channel_name: str, people: str, lines, now: float,
     ]
     if idle_minutes is not None:
         body.append(f"The room has been quiet for {int(idle_minutes)} minutes.")
+
+    # Who is actually here now, versus who spoke days ago. A room where
+    # Jade last spoke five days ago is not a room where Jade is present,
+    # and an unprompted line aimed at her reads as a ghost.
+    active = []
+    for pair in recent:
+        if pair[0] == "the bot" or len(pair) < 3 or not pair[2]:
+            continue
+        if now - float(pair[2]) <= 900 and pair[0] not in active:
+            active.append(pair[0])
+    if active:
+        body.append(f"Recently active (last 15 min): {', '.join(active)}.")
+    elif recent:
+        body.append("Nobody in the room has spoken in the last 15 minutes.")
+
+    # The bot's own unprompted lines that nobody answered. The tick uses
+    # this to back off; the model has to be told too, or it keeps opening
+    # new conversations into a room that has already declined to talk.
+    if ignored and int(ignored) >= 1:
+        body.append(
+            f"You have started {int(ignored)} unprompted conversation"
+            f"{'s' if int(ignored) != 1 else ''} in a row with no answer. "
+            "Say QUIET unless something genuinely new has happened in the "
+            "room since your last line."
+        )
     if recent:
         last = recent[-1]
         age = _age_label(last[2], now) if len(last) > 2 else ""
@@ -2158,6 +2183,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
                       for s in state.subjects],
         stamps=state.subject_stamps,
         reads=state.reads,
+        ignored=state.ignored,
     )
     if not kind:
         # Why it is quiet, in the room's own record. The first version of

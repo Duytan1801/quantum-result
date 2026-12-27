@@ -1028,24 +1028,45 @@ def build_proactive_turn(*, bot_name: str = "Lain", news=None, found="",
             "tội' - not the news on its own.\n"
         )
 
+    from datetime import datetime
+    import time as _time
+
+    now = _time.time()
+    parts.append(
+        f"Current local time: {datetime.fromtimestamp(now):%Y-%m-%d %H:%M (%a)}. "
+        "Anything said days ago is in the past; a dated event that is over "
+        "is not a live subject."
+    )
+
     if lines:
         room = []
         # The people first, and only a couple of the bot's own lines. In
         # a quiet room the last dozen messages are the bot talking to
         # itself, and a transcript like that makes it keep going.
-        picked = []
+        # A line may be (who, said) or (who, said, epoch) - the latter
+        # carries when it was said so an ended event is not mistaken for
+        # something that just happened.
         items = list(lines or [])
         humans = [(i, p) for i, p in enumerate(items) if p[0] != "the bot"]
         hers = [(i, p) for i, p in enumerate(items) if p[0] == "the bot"]
         chosen = humans[-8:] + hers[-2:]
         chosen.sort(key=lambda item: item[0])
-        for _i, (who, said) in chosen:
-            who = bot_name if who == "the bot" else who
-            said = (said or "").strip().replace("\n", " ")
-            if said:
-                room.append(f"{who}: {said[:280]}")
+        for _i, pair in chosen:
+            who = bot_name if pair[0] == "the bot" else pair[0]
+            said = (pair[1] or "").strip().replace("\n", " ")
+            if not said:
+                continue
+            age = ""
+            if len(pair) > 2 and pair[2]:
+                delta = now - float(pair[2])
+                if 90 <= delta < 86400 * 30:
+                    age = (f" [{int(delta // 60)}m ago]" if delta < 3600
+                           else f" [{int(delta // 3600)}h ago]" if delta < 86400
+                           else f" [{int(delta // 86400)}d ago]")
+            room.append(f"{who}{age}: {said[:280]}")
         if room:
-            parts.append("The room:\n" + "\n".join(room) + "\n")
+            parts.append("The room (time of each message):\n"
+                         + "\n".join(room) + "\n")
 
     parts.append(f"{bot_name}:")
     return "\n".join(parts)
