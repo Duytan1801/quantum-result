@@ -100,6 +100,18 @@ if config.DISCORD_PROXY:
         _bot_options["proxy_auth"] = aiohttp.BasicAuth(_u, _p)
     print(f"discord: routing through proxy {config.DISCORD_PROXY}")
 
+# A Cloudflare Worker relay carries the REST calls (login, history,
+# sends) from Cloudflare's egress instead of Render's banned shared IP.
+# Route.BASE is the single seam discord.py uses to build every API URL,
+# including /gateway/bot, so pointing it at the Worker routes all REST
+# through the Worker without touching any of the bot's code.
+if config.DISCORD_API_PROXY:
+    import discord.http
+
+    discord.http.Route.BASE = config.DISCORD_API_PROXY
+    print(f"discord: REST calls via Cloudflare Worker "
+          f"{config.DISCORD_API_PROXY}")
+
 bot = commands.Bot(
     command_prefix="!",
     intents=intents,
@@ -876,6 +888,7 @@ def health():
         "ok": ok,
         "discord": "connected" if ok else "not connected",
         "route": DISCORD_ROUTE,
+        "rest_relay": bool(config.DISCORD_API_PROXY),
         "on_ready_at": READY.get("at"),
         "login_tries": waits,
     }

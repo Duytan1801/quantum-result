@@ -113,6 +113,15 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 DISCORD_PROXY = os.getenv("DISCORD_PROXY", "").strip()
 DISCORD_PROXY_AUTH = os.getenv("DISCORD_PROXY_AUTH", "").strip()
 
+# Cloudflare Worker as a REST relay. A Worker cannot hold the bot's
+# gateway websocket, but it *can* carry the REST calls that get 429'd -
+# login, history, and sending - from Cloudflare's IP instead of Render's
+# shared one. Set DISCORD_API_PROXY to the Worker's URL (or to its
+# /api/v10 path); discord.http.Route.BASE is pointed at it at startup.
+DISCORD_API_PROXY = os.getenv("DISCORD_API_PROXY", "").strip().rstrip("/")
+if DISCORD_API_PROXY and not DISCORD_API_PROXY.endswith("/api/v10"):
+    DISCORD_API_PROXY += "/api/v10"
+
 # --- Third-party services -------------------------------------------------
 # Daytona provides the sandboxed code execution backend (replaces Piston,
 # whose public API became whitelist-only in February 2026).

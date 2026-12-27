@@ -1,0 +1,6 @@
+name = "lain-discord-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+# Free Workers plan: 100,000 requests/day, 10ms CPU per request (I/O does
+# not count toward CPU). A REST relay fits comfortably, and there is no
+# credit card required.
