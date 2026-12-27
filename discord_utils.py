@@ -257,9 +257,17 @@ def typing_wanted() -> bool:
 
 
 async def _typing_beat(channel) -> bool:
-    """One guarded typing call. False means the indicator must stop."""
+    """One guarded typing call. False means the indicator must stop.
+
+    discord.py 2.x has no `trigger_typing()`. `await channel.typing()` is
+    the one-shot form: it sends a single POST to /channels/{id}/typing
+    (visible for 10 seconds) without starting the loop that `async with
+    channel.typing()` would run. Our own loop beats every 8 seconds and
+    is cancelled before the reply is sent, so a typing call can never
+    abort the answer it belongs to.
+    """
     try:
-        await channel.trigger_typing()
+        await channel.typing()
         return True
     except Exception as exc:
         print(f"typing indicator stopped in "

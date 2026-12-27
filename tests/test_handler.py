@@ -76,11 +76,12 @@ class FakeRef:
 
 
 class FakeTyping:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        return False
+    # discord.py 2.x: `await channel.typing()` sends one 10-second typing
+    # indicator. The old fake only implemented the context-manager form.
+    def __await__(self):
+        async def _one_shot():
+            return None
+        return _one_shot().__await__()
 
 
 class FakeChannel:
@@ -90,17 +91,19 @@ class FakeChannel:
         self.sent = []
         self.typing_calls = 0
 
-    async def trigger_typing(self):
+    def typing(self):
         self.typing_calls += 1
+
+        async def _one_shot():
+            return None
+
+        return _one_shot()
 
     def history(self, limit=50):
         async def gen():
             for m in self.history_items[:limit]:
                 yield m
         return gen()
-
-    def typing(self):
-        return FakeTyping()
 
     async def send(self, content):
         self.sent.append(content)
@@ -798,8 +801,10 @@ async def _check_typing_while():
     class FakeTypingChannel:
         id = "typing-test"
 
-        async def trigger_typing(self):
-            calls.append(time.time())
+        def typing(self):
+            async def _one_shot():
+                calls.append(time.time())
+            return _one_shot()
 
     async def _run(sleep_for: float):
         async with discord_utils.typing_while(FakeTypingChannel()):
@@ -825,8 +830,10 @@ async def _check_typing_while():
     class AngryChannel:
         id = "angry"
 
-        async def trigger_typing(self):
-            raise RuntimeError("discord said no")
+        def typing(self):
+            async def _one_shot():
+                raise RuntimeError("discord said no")
+            return _one_shot()
 
     async def _angry():
         async with discord_utils.typing_while(AngryChannel()):
@@ -850,8 +857,10 @@ async def _check_typing_while():
         class BannedChannel:
             id = "banned"
 
-            async def trigger_typing(self):
-                banned_calls.append(1)
+            def typing(self):
+                async def _one_shot():
+                    banned_calls.append(1)
+                return _one_shot()
 
         async def _banned():
             async with _du.typing_while(BannedChannel()):
