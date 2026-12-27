@@ -1424,6 +1424,38 @@ async def _check_below_floor_return():
 
 asyncio.run(_check_below_floor_return())
 
+# A dated event that ended days ago must not be offered back to the
+# model as a live subject. The room's log had "jade's exam tomorrow"
+# repeated for days after the exam was over, because the context carried
+# no time and rested subjects were offered back wholesale.
+import time as _time
+
+_now = _time.time()
+_day = 86400
+_old_lines = [
+    ("jade_m8", "exam tomorrow, im nervous", _now - 5 * _day),
+    ("the bot", "jade's exam tomorrow - good luck!", _now - 5 * _day + 60),
+    ("jade_m8", "something new just happened", _now - 120),
+]
+_old_subs = ["jade's exam tomorrow - about: exams",
+             "jade's exam tomorrow", "something new"]
+_old_stamps = [_now - 5 * _day, _now - 5 * _day + 60, _now - 120]
+_ctx = proactive._context_text(
+    channel_name="model", people="Lain, jade_m8",
+    lines=_old_lines, now=_now, idle_minutes=2,
+    subjects=_old_subs, stamps=_old_stamps)
+check_true("the context states the current local time",
+           "Current local time:" in _ctx)
+check_true("each line carries when it was said",
+           "[5d ago]" in _ctx and "[2m ago]" in _ctx)
+check_true("an ended event is not offered back as a subject",
+           "jade's exam tomorrow - about: exams" not in _ctx
+           and "may return to one of these" not in _ctx)
+check_true("the current subject is still there",
+           "something new" in _ctx)
+check_true("a detector-facing timed line is tolerated by _balanced",
+           len(proactive._balanced(_old_lines)) == 3)
+
 print()
 print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")

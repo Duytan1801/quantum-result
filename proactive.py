@@ -918,7 +918,7 @@ def _language(lines, override: str = "") -> str:
     """
     if override:
         return override
-    people = [said for who, said in lines if who != "the bot"]
+    people = [pair[1] for pair in (lines or []) if pair[0] != "the bot"]
     votes: dict[str, int] = {}
     for said in people[-8:]:
         verdict = line_language(said)
@@ -928,7 +928,7 @@ def _language(lines, override: str = "") -> str:
         return max(votes.items(), key=lambda item: item[1])[0]
     # Nothing to go on: the old test, on whatever there is.
     text = " ".join(people[-6:]) if people else " ".join(
-        said for _, said in lines)
+        pair[1] for pair in (lines or []))
     return "Vietnamese" if _VIETNAMESE.search(text) else "English"
 
 
@@ -1273,7 +1273,14 @@ def _rested_subjects(subjects, stamps, now: float) -> set:
         return set(subjects)
     rested = set()
     for subject, stamp in zip(subjects, stamps):
-        if now - float(stamp) >= SUBJECT_REST_SECONDS:
+        if stamp is None:
+            # Stored before stamps existed: old enough to return to.
+            rested.add(subject)
+            continue
+        try:
+            if now - float(stamp) >= SUBJECT_REST_SECONDS:
+                rested.add(subject)
+        except (TypeError, ValueError):
             rested.add(subject)
     return rested
 
@@ -1568,38 +1575,101 @@ def _balanced(lines, humans: int = 8, own: int = 2):
     return [pair for _i, pair in picked]
 
 
+def _age_label(when, now: float) -> str:
+    """A short age for one line or subject, e.g. '3m ago' or '5d ago'."""
+    try:
+        age = now - float(when)
+    except (TypeError, ValueError):
+        return ""
+    if age < 0 or age > 365 * 86400:
+        return ""
+    if age < 90:
+        return "just now"
+    if age < 3600:
+        return f"{int(age // 60)}m ago"
+    if age < 86400:
+        return f"{int(age // 3600)}h ago"
+    return f"{int(age // 86400)}d ago"
+
+
+# Words that make a subject an event with a deadline, not an ongoing
+# fact. "jade's exam tomorrow" is a live topic on the night before and a
+# finished event three days later; without this the bot kept asking
+# about it days after it was over.
+_ENDED_EVENT = re.compile(
+    r"\b(?:exam|test|tomorrow|tonight|today|deadline|interview|flight|"
+    r"surgery|appointment|match|game|concert|trip|party|meeting|"
+    r"next week|this week|weekend|assignment|submission|result)\b",
+    re.IGNORECASE,
+)
+_ENDED_EVENT_AGE = float(os.getenv("PROACTIVE_ENDED_EVENT_AGE", "36")) * 3600
+
+
+def _ended_subject(subject: str, when, now: float) -> bool:
+    """Has a time-bound event in this subject already passed?"""
+    if not _ENDED_EVENT.search(subject or ""):
+        return False
+    try:
+        return now - float(when) >= _ENDED_EVENT_AGE
+    except (TypeError, ValueError):
+        return False
+
+
 def _context_text(*, channel_name: str, people: str, lines, now: float,
                   news=None, idle_minutes=None, subjects=(),
                   stamps=()) -> str:
-    """The structured context the moment-decision reads."""
+    """The structured context the moment-decision reads.
+
+    Every line carries when it was said, so a remark from five days ago
+    cannot be mistaken for one from two minutes ago, and a subject that
+    was a deadline ("jade's exam tomorrow") is retired once it is over
+    instead of being offered back to the model as something to talk about.
+    """
+    import time as _time
+    from datetime import datetime
+
     recent = _balanced(lines)
+    local = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M (%a)")
     body = [
         f"Channel: {channel_name}",
         f"People here: {people or 'unknown'}",
+        f"Current local time: {local}",
         f"Language: {_language(recent)}",
+        "Time rule: anything said days ago is in the past. A dated event "
+        "(an exam, a flight, a deadline, 'tomorrow', 'tonight') that is "
+        "older than a day is OVER - never bring it up or ask how it went "
+        "unless the room has mentioned it again just now.",
     ]
     if idle_minutes is not None:
         body.append(f"The room has been quiet for {int(idle_minutes)} minutes.")
     if recent:
-        body.append(f"The last thing said: \"{recent[-1][1][:180]}\"")
+        last = recent[-1]
+        age = _age_label(last[2], now) if len(last) > 2 else ""
+        tag = f" [{age}]" if age else ""
+        body.append(f"The last thing said{tag}: \"{last[1][:180]}\"")
 
     # What the bot has already said in this room. It is listed apart from
     # the rest, because the rule is simple: if nobody answered it, say
     # something else. A bot that keeps returning to the same remark every
     # two minutes is not a person, it is a stuck record.
-    said_before = [said for who, said in recent if who == "the bot"]
+    said_before = [pair for pair in recent if pair[0] == "the bot"]
     if said_before:
         body.append("")
         body.append("What you already said in this room (do not say it again):")
-        for said in said_before[-3:]:
-            body.append(f"- {said[:180]}")
+        for pair in said_before[-3:]:
+            age = _age_label(pair[2], now) if len(pair) > 2 else ""
+            tag = f" [{age}]" if age else ""
+            body.append(f"-{tag} {pair[1][:180]}")
 
     # The subjects she has already brought up. Not the sentences - the
     # sentences change and the subject does not, and it is the subject
     # she keeps coming back to, night after night. Saying it again in
-    # different words is still the same remark.
+    # different words is still the same remark. Time-bound events whose
+    # date has passed are dropped entirely, not rested and offered back.
     used = [str(s).strip() for s in (subjects or []) if str(s).strip()]
-    rested_set = _rested_subjects(used, stamps, now)
+    stamp_of = {s: st for s, st in zip(used, stamps or [])}
+    used = [s for s in used if not _ended_subject(s, stamp_of.get(s), now)]
+    rested_set = _rested_subjects(used, [stamp_of.get(s) for s in used], now)
     fresh = [s for s in used if s not in rested_set]
     rested = [s for s in used if s in rested_set]
     if fresh:
@@ -1623,9 +1693,11 @@ def _context_text(*, channel_name: str, people: str, lines, now: float,
         for subject in rested[-SUBJECT_MEMORY:]:
             body.append(f"- {subject[:120]}")
 
-    body.append("What has been said, oldest first:")
-    for who, said in recent:
-        body.append(f"- {who}: {said[:180]}")
+    body.append("What has been said, oldest first (time of each message):")
+    for pair in recent:
+        age = _age_label(pair[2], now) if len(pair) > 2 else ""
+        tag = f" [{age}]" if age else ""
+        body.append(f"-{tag} {pair[0]}: {pair[1][:180]}")
 
     # The news the room's other channel has been given. This is not a
     # subject on its own - it is what Lain knows about today. A person
@@ -2010,7 +2082,7 @@ def repeats(text: str, lines, threshold: float = 0.8) -> bool:
     # string was wanted and the whole check died.
     said_before = []
     for item in lines or ():
-        if isinstance(item, (tuple, list)) and len(item) == 2:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
             if str(item[0]) == "the bot":
                 said_before.append(str(item[1]))
         else:
@@ -2136,8 +2208,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # The voice anchor is the people, not the bot: the bot's own replies
     # are in its voice already, and learning them from itself is how a
     # bot ends up quoting itself.
-    human = [{"role": "user", "content": said}
-             for who, said in lines if who != "the bot"]
+    human = [{"role": "user", "content": pair[1]}
+             for pair in (lines or []) if pair[0] != "the bot"]
     voice_lines = voice_examples(human, limit=3)
     # The bot's own lines, at full length, from the room's record. The
     # thirty-message window is cut to three hundred characters a line
@@ -2152,7 +2224,8 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
     # pair reached a word-check that wanted a string. Both readers want a
     # different thing, so neither is served by guessing.
     if said_before is None:
-        said_before = [(who, said) for who, said in lines if who == "the bot"]
+        said_before = [(pair[0], pair[1]) for pair in (lines or [])
+                       if pair[0] == "the bot"]
     pairs = []
     for item in said_before or []:
         if isinstance(item, (tuple, list)) and len(item) == 2:

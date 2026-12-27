@@ -536,6 +536,63 @@ async def _recent_messages(channel, limit: int = 8,
     return lines
 
 
+async def _recent_messages_timed(channel, limit: int = 30) -> list:
+    """The last few messages as (who, what, epoch) for the proactive context.
+
+    Unlike `_recent_messages`, which feeds the detector and is deliberately
+    just (who, what), this carries the moment each line was said so the
+    model can tell a live topic from something that ended days ago. Falls
+    back to the room record during a Discord REST ban, same as the detector.
+    """
+    channel_id = str(channel.id)
+    lines = []
+    try:
+        from discord_utils import rest_cooldown
+
+        cooling = rest_cooldown()
+    except Exception:
+        cooling = 0.0
+    if cooling > 0:
+        try:
+            from datetime import datetime, timezone
+
+            from presence import channel_scope
+            from storage import db_get_history_all
+
+            rows = await db_get_history_all([channel_scope(channel_id)])
+            said = [r for r in (rows or [])
+                    if r.get("role") != "tool"
+                    and (r.get("content") or "").strip()]
+            for row in said[-(limit + 2):]:
+                stamp = row.get("created_at")
+                try:
+                    when = (datetime.fromisoformat(str(stamp).replace("+00", "+00:00"))
+                            .replace(tzinfo=timezone.utc).timestamp()
+                            if stamp else 0.0)
+                except Exception:
+                    when = 0.0
+                who = ("the bot" if row.get("role") == "assistant"
+                       else (row.get("name") or "someone"))
+                lines.append((who, (row.get("content") or "")[:300], when))
+                if len(lines) >= limit:
+                    break
+            return lines
+        except Exception:
+            pass
+    try:
+        async for msg in channel.history(limit=limit + 2):
+            who = ("the bot" if msg.author.bot
+                   else (msg.author.display_name or msg.author.name))
+            when = msg.created_at.timestamp() if msg.created_at else 0.0
+            lines.append((who, (msg.content or "")[:300], when))
+            if len(lines) >= limit:
+                break
+    except Exception as exc:
+        print(f"could not read timed recent messages in {channel_id}: {exc}")
+    lines.reverse()
+    return lines
+
+
 # The messages that have been put in a room's record, so one is never
 # stored twice. It is a dict rather than a set so the oldest can be
 # dropped when it gets too big.
@@ -1990,7 +2047,7 @@ async def _tick_channel(cid: str, news, now: float) -> None:
         # reading of the room keeps the people and a couple of her
         # own lines, so the people have to be in the window to begin
         # with - and they are the voice anchor, and the language.
-        lines = await _recent_messages(channel, limit=30)
+        lines = await _recent_messages_timed(channel, limit=30)
         # And the repeat check's own window, at full length. The classifier's
         # thirty messages are cut to three hundred characters each, which is
         # right for deciding whether a laugh is for the bot and wrong for
