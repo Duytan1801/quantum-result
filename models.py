@@ -32,11 +32,14 @@ from config import (BOLT_MODEL, GROQ_MODEL, MINIMAX_MODEL, NVIDIA_API_KEY,
 CATALOGUE_URL = NVIDIA_API_URL + "/models"
 CACHE_SECONDS = float(os.getenv("MODEL_LIST_CACHE", "180"))
 
-# Models that are not chat models. The endpoint serves embedders, safety
-# guards, a decision model and video generators alongside the ones that can
-# answer a message.
+# Models that are not text or vision chat models. Everything else the
+# endpoint serves is offered in `!model`: the room decides, and a model
+# that is slow, odd or bad at chat can still be tried by number or slug.
+# Excluded here are only the ones that cannot hold a conversation at all -
+# embedders, retrievers, safety/topic guards, decision/classification
+# heads, PII extractors, translators, calibration and video detectors.
 NOT_CHAT = re.compile(
-    r"embed|retriev|guard|safety|content|detector|decider|nvclip|"
+    r"embed|retriev|guard|safety|content|detector|decid|decis|nvclip|"
     r"translat|calibration|gliner|synthetic-video|pii",
     re.IGNORECASE,
 )

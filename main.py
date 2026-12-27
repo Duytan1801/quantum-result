@@ -1678,17 +1678,19 @@ async def model_cmd(ctx, choice: str = ""):
         if choice == "refresh":
             await asyncio.to_thread(registry.available, True)
         current = await _room_model(channel_id)
-        lines = ["Which model should answer in this room? "
-                 "`!model <number>` - the list is the live catalogue."]
-        for number, model_id in enumerate(registry.available(), 1):
+        models_now = await asyncio.to_thread(registry.available)
+        lines = [f"Which model should answer in this room? "
+                 f"`!model <number>` - all {len(models_now)} text and vision "
+                 f"models the live API serves."]
+        for number, model_id in enumerate(models_now, 1):
             mark = " <- in use" if current == model_id else ""
             lines.append(f"`!model {number}` - "
                          f"{registry.describe(model_id)}{mark}")
         lines.append("`!model auto` - the default chain, strongest first")
-        body = "\n".join(lines)
-        if len(body) > 1900:
-            body = body[:1890] + "…"
-        await ctx.send(body)
+        # Split over messages if needed: truncating at 1900 silently hid
+        # the tail of the catalogue, so half the models could never be
+        # chosen by number.
+        await send_long(ctx, "\n".join(lines))
         return
 
     if choice.lower() in ("auto", "default", "off"):
@@ -2689,7 +2691,7 @@ async def on_message(message):
         # now, but it already knows something.
         if stop_request(message.content):
             level = "critical"
-        elif _demand_is_insistent(channel_id):
+        elif await _demand_is_insistent(channel_id):
             # Somebody who has asked once already and is asking again
             # while the bot is still writing is not a request, it is an
             # insistence. Abandon.

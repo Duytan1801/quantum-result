@@ -59,8 +59,9 @@ class FakeCtx:
         self.channel.id = channel_id
         self.sent = []
 
-    async def send(self, text):
-        self.sent.append(text)
+    async def send(self, text=None, **kwargs):
+        if text:
+            self.sent.append(text)
 
 
 async def run_tests():

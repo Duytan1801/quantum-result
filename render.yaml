@@ -158,3 +158,8 @@ services:
         value: engage.cloudflareclient.com:2408
       - key: DISCORD_PROXY
         value: http://127.0.0.1:1080
+      # The Cloudflare Worker that carries Discord REST calls (login,
+      # history, sends) from Cloudflare's IP instead of Render's banned
+      # shared one. Gateway websocket still connects directly.
+      - key: DISCORD_API_PROXY
+        value: https://lain-discord-relay.bandoc479.workers.dev
