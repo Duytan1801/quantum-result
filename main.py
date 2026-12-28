@@ -1073,8 +1073,20 @@ def proactive_status():
                    f"language: {language}")
         if state.end_gap:
             out.append(f"    conversation-end gap: {int(state.end_gap)}s "
-                       f"| active chat speed: {state.active_rate} msg/min "
-                       f"({state.end_gap_evidence})")
+                       f"| active chat speed: {state.active_rate} msg/min")
+            try:
+                _ev = json.loads(state.end_gap_evidence or "{}")
+                _q = _ev.get("quality") or {}
+                if _q:
+                    out.append(
+                        f"    detector calibration: FIR {_q.get('fir')} "
+                        f"({_q.get('unprompted_answered')}/"
+                        f"{_q.get('unprompted')} unprompted answered) "
+                        f"| MIR {_q.get('mir')} "
+                        f"({_q.get('direct_answered')}/"
+                        f"{_q.get('direct_calls')} direct calls answered)")
+            except Exception:
+                pass
         if state.solved_end:
             out.append(f"    last conversation solved at: {int(state.solved_end)}")
         try:
@@ -1938,9 +1950,8 @@ async def _learn_room_end_gap(cid: str, now: float) -> None:
 
         rows = await db_get_history_all([channel_scope(cid)])
         items = []
+        stamps = []
         for row in (rows or []):
-            if row.get("role") != "user":
-                continue
             text = (row.get("content") or "").strip()
             stamp = row.get("created_at")
             try:
@@ -1951,10 +1962,23 @@ async def _learn_room_end_gap(cid: str, now: float) -> None:
                     .replace(tzinfo=timezone.utc).timestamp())
             except Exception:
                 continue
-            if text and when:
+            if not text or not when:
+                continue
+            stamps.append(when)
+            if row.get("role") == "user":
                 items.append((str(row.get("name") or "someone"), text, when))
         gap, evidence = cadence.learn_end_gap(items)
         rate, rate_ev = cadence.learn_active_rate(items)
+        # When2Speak's two error rates, measured on this room's own history
+        # so the detector's calibration is a number, not a guess.
+        full = [
+            (("the bot" if r.get("role") == "assistant"
+              else str(r.get("name") or "someone")),
+             (r.get("content") or "").strip(), when)
+            for r, when in zip(rows, stamps)
+            if (r.get("content") or "").strip()
+        ]
+        scores = cadence.detector_scores(full)
         state = state_for(cid)
         if state.end_gap != gap:
             state.end_gap = gap
@@ -1963,10 +1987,11 @@ async def _learn_room_end_gap(cid: str, now: float) -> None:
             state.active_rate = rate
             _changed(state, "active_rate")
         state.end_gap_evidence = json.dumps(
-            {"end": evidence, "rate": rate_ev})
+            {"end": evidence, "rate": rate_ev, "quality": scores})
         _changed(state, "end_gap_evidence")
         print(f"cadence: {cid} conversation-end gap {gap:.0f}s, "
-              f"active chat speed {rate} msg/min ({rate_ev})")
+              f"active chat speed {rate} msg/min, "
+              f"FIR {scores['fir']} / MIR {scores['mir']} ({rate_ev})")
     except Exception as exc:
         print(f"cadence: could not learn the end gap in {cid}: "
               f"{str(exc)[:120]}")
@@ -2004,14 +2029,17 @@ async def _tick_once():
     for cid in channels:
         if is_detached(cid):
             continue
-        await _learn_room_end_gap(cid, now)
 
         # The bot's own record of this room. It is stored in the
         # database, so a deploy - and the bot is deployed whenever it is
         # changed - does not wipe the memory of having spoken. Without
         # it, every deploy started the flood over: the bot came back
         # with no memory of its last line and said something else.
+        # It MUST happen before the cadence learner: load_state clears
+        # dirty, so learned end_gap / active_rate marked dirty earlier
+        # were thrown away before save_state could write them.
         await load_state(cid)
+        await _learn_room_end_gap(cid, now)
         try:
             await _tick_channel(cid, news, now)
         finally:
@@ -2094,7 +2122,7 @@ async def _tick_channel(cid: str, news, now: float) -> None:
         if last_human:
             state.last_human = max(state.last_human, last_human)
 
-    ok, why = gate(cid, now=now)
+    ok, why = gate(cid, now=now, typing=len(typing_authors(cid)))
     if not ok:
         print(f"proactive: skipping {cid} - {why}")
         return
@@ -2121,7 +2149,8 @@ async def _tick_channel(cid: str, news, now: float) -> None:
             gap = state.end_gap or cadence.DEFAULT_END_GAP
             conv = cadence.current(
                 lines, now=now, end_gap=gap,
-                active_rate=state.active_rate or cadence.DEFAULT_ACTIVE_RATE)
+                active_rate=state.active_rate or cadence.DEFAULT_ACTIVE_RATE,
+                typing=len(typing_authors(cid)))
             if (conv.ended and conv.initial_problem
                     and state.solved_end < conv.last_human):
                 initial_problem = conv.initial_problem
@@ -3111,7 +3140,8 @@ async def on_message(message):
                         await _recent_messages_timed(message.channel, limit=30),
                         now=time.time(),
                         end_gap=st.end_gap or cadence.DEFAULT_END_GAP,
-                        active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE)
+                        active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE,
+                        typing=len(typing_authors(channel_id)))
                     if active.group_active:
                         print(f"staying quiet in {channel_id}: a group "
                               f"conversation is still going "

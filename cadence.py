@@ -119,6 +119,7 @@ class Conversation:
     humans: int = 0
     speed: dict = field(default_factory=dict)
     active_rate: float = DEFAULT_ACTIVE_RATE
+    typing: int = 0
 
     @property
     def group_active(self) -> bool:
@@ -132,6 +133,13 @@ class Conversation:
         """
         if self.ended:
             return False
+        # Full-Duplex-Bench (Lin et al., 2025) calls this *pause handling*:
+        # a silent pause while the other party still holds the floor is not
+        # a transition-relevance place. On Discord, the typing event tells
+        # us hands are still on the keyboard, so the turn is open even if
+        # the learned end-gap has already elapsed.
+        if self.typing:
+            return True
         # Somebody talking to a different bot in the room is not our turn,
         # at any rate while the exchange is still live.
         if self.speed.get("to_other_bot") and self.speed.get("msgs"):
@@ -149,7 +157,8 @@ class Conversation:
 
 def current(items, *, now: float, end_gap: float = DEFAULT_END_GAP,
             max_span: float = 6 * 3600,
-            active_rate: float = DEFAULT_ACTIVE_RATE) -> Conversation:
+            active_rate: float = DEFAULT_ACTIVE_RATE,
+            typing: int = 0) -> Conversation:
     """The conversation the room is in, and whether it has ended.
 
     The opening problem is the first substantive human line of the
@@ -180,7 +189,7 @@ def current(items, *, now: float, end_gap: float = DEFAULT_END_GAP,
 
     group = human[start:]
     last = float(group[-1][2] or 0)
-    ended = bool(last) and (now - last) >= end_gap
+    ended = bool(last) and (now - last) >= end_gap and not typing
     speakers = {p[0] for p in group}
 
     # The initial problem: first substantive human line of the group,
@@ -205,6 +214,7 @@ def current(items, *, now: float, end_gap: float = DEFAULT_END_GAP,
         humans=len(speakers),
         speed=speed,
         active_rate=active_rate,
+        typing=int(typing or 0),
     )
 
 # A live group conversation has a *rate*: people answering each other
@@ -288,3 +298,60 @@ def learn_active_rate(items, *, window: float = ACTIVE_WINDOW) -> tuple[float, d
         rate += 0.2
     return 2.0, {"samples": len(windows),
                  "reason": "fallback: only fast windows are multi-person"}
+
+# When2Speak (Nama et al., arXiv 2605.05626) evaluates intervention timing
+# with two distinct error rates instead of one accuracy number:
+#   FIR = False Interruption Rate (spoke when silence was right)
+#   MIR = Missed Intervention Rate (stayed silent when speaking was right)
+# On this room's own history we can measure both with behavioural proxies:
+# an unprompted bot line nobody answered within 10 minutes is a false
+# interruption; a human line addressing the bot that got no answer within
+# 2 minutes is a missed intervention. This turns "does the detector work?"
+# into a number that can be tracked across changes.
+BOT_LABEL = "the bot"
+BOT_CALL = re.compile(r"\blain\b|<@!?\d+>", re.IGNORECASE)
+
+
+def detector_scores(items, *, bot: str = BOT_LABEL,
+                    reply_window: float = 600.0,
+                    direct_window: float = 120.0,
+                    call_window: float = 90.0) -> dict:
+    """Measure the detector's false interruptions and missed calls.
+
+    All inputs are (who, text, timestamp) triples in chronological order.
+    No database access: safe to run on exported history and in tests.
+    """
+    rows = sorted([x for x in (items or []) if len(x) >= 3 and x[2]],
+                  key=lambda x: x[2])
+    unprompted = unprompted_answered = 0
+    directs = directs_answered = 0
+    for i, (who, text, when) in enumerate(rows):
+        if who != bot:
+            # A line addressing the bot by name or mention is a ground-truth
+            # SPEAK opportunity. Did the bot answer soon?
+            if BOT_CALL.search(text or ""):
+                directs += 1
+                if any(r[0] == bot and 0 <= r[2] - when <= direct_window
+                       for r in rows[i + 1:i + 12]):
+                    directs_answered += 1
+            continue
+        if not (text or "").strip() or text.strip() == "*stays quiet*":
+            continue
+        # No human line in the previous call_window: this was unprompted.
+        recent_human = any(r[0] != bot and 0 <= when - r[2] <= call_window
+                           for r in rows[max(0, i - 8):i])
+        if not recent_human:
+            unprompted += 1
+            if any(r[0] != bot and 0 <= r[2] - when <= reply_window
+                   for r in rows[i + 1:i + 20]):
+                unprompted_answered += 1
+    fir = (1 - unprompted_answered / unprompted) if unprompted else 0.0
+    mir = (1 - directs_answered / directs) if directs else 0.0
+    return {
+        "unprompted": unprompted,
+        "unprompted_answered": unprompted_answered,
+        "fir": round(fir, 3),
+        "direct_calls": directs,
+        "direct_answered": directs_answered,
+        "mir": round(mir, 3),
+    }

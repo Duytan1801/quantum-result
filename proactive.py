@@ -791,7 +791,7 @@ def is_silenced(channel_id: str, now: float | None = None) -> bool:
 
 
 def gate(channel_id: str, *, now: float | None = None, chat_on: bool = True,
-         shared: bool = True) -> tuple[bool, str]:
+         shared: bool = True, typing: int = 0) -> tuple[bool, str]:
     """Should this channel even be considered right now?
 
     Returns (yes, reason). The reason is printed either way, because a
@@ -849,6 +849,11 @@ def gate(channel_id: str, *, now: float | None = None, chat_on: bool = True,
 
     if state.last_bot and (now - state.last_bot) < 60:
         return False, "the bot just spoke"
+
+    # A transition-relevance place is not reached while somebody is still
+    # typing: the silence is a pause inside their turn, not the end of it.
+    if typing:
+        return False, "somebody is still typing (turn is open)"
 
     return True, "ok"
 
@@ -1480,6 +1485,27 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                              initial_problem=initial_problem)
     prompt = MOMENT_PROMPT.format(bot_name=bot_name, people=people,
                                    context=context)
+    if initial_problem:
+        # DiscussLLM (Patel et al., arXiv 2508.18167) splits proactive
+        # contributions into five value-adding intervention types; the
+        # room's own rule for an ended conversation is narrower still -
+        # solve the opening problem, do not fill the silence. The default
+        # moment prompt is written for a streamer keeping a chat alive
+        # (check_in, join, dynamics), which drives false interruptions:
+        # 73.1% of unprompted lines in this room got no reply. So when
+        # there is an opening problem to solve, narrow the decision to a
+        # genuine contribution and never a check-in.
+        prompt += (
+            "\nA conversation just ended with an opening problem (see "
+            "above). Your ONLY reason to choose SPEAK is a value-adding "
+            "intervention that solves that problem: a factual correction, "
+            "a concept definition, a concrete piece of data, a source that "
+            "answers it, or a synthesis that resolves it. Do NOT choose "
+            "check_in or join, do NOT ask how anybody is doing, do NOT "
+            "comment on the silence itself, and do NOT pick a motivation "
+            "of dynamics. If you cannot actually answer or advance the "
+            "opening problem, say QUIET.\n"
+        )
     # Only the subjects that are still fresh count as "already brought
     # up". A subject that has rested is offered back by the context and
     # may be picked - and the repeat check then forbidding it was the

@@ -1639,6 +1639,102 @@ check("talking to another bot also keeps the bot out",
 check_true("and the other-bot address is detected",
            _c_other.speed["to_other_bot"])
 
+# Research-backed detector improvements:
+#  * Full-Duplex-Bench (arXiv 2503.04721) "pause handling": a silent pause
+#    while somebody is typing is NOT a transition-relevance place.
+#  * When2Speak (arXiv 2605.05626): track FIR (false interruptions) and
+#    MIR (missed interventions) separately on this room's own history.
+#  * The live learner bug: load_state clears state.dirty, so learned
+#    cadence fields must be marked dirty AFTER load_state, not before.
+_typing_now = _time.time()
+_typing_lines = [
+    ("jade_m8", "can we use stochastic processes for the exam problem?",
+     _typing_now - 900),
+    ("Lain", "wait which exam are we talking about", _typing_now - 840),
+    ("jade_m8", "the biostat one, how do we model the arrivals",
+     _typing_now - 780),
+]
+_c_quiet = _cadence.current(
+    _typing_lines, now=_typing_lines[-1][2] + _cadence.DEFAULT_END_GAP + 30,
+    typing=0)
+check("after the learned silence with nobody typing, the conversation ended",
+      _c_quiet.ended, True)
+_c_typing = _cadence.current(
+    _typing_lines, now=_typing_lines[-1][2] + _cadence.DEFAULT_END_GAP + 30,
+    typing=1)
+check("a typing person keeps the turn open past the end gap",
+      _c_typing.ended, False)
+check("and the room stays active while they are typing",
+      _c_typing.group_active, True)
+
+_st_typing = proactive.state_for("test-typing-gate")
+_st_typing.last_human = _typing_now - 1000
+_st_typing.end_gap = _cadence.DEFAULT_END_GAP
+_st_typing.last_proactive = 0.0
+_st_typing.day = _time.strftime("%Y-%m-%d", _time.localtime(_typing_now))
+_st_typing.today = 0
+_st_typing.loaded = True
+check("gate opens once the learned silence has passed",
+      proactive.gate("test-typing-gate", now=_typing_now, typing=0)[0], True)
+check("gate refuses a turn while somebody is typing",
+      proactive.gate("test-typing-gate", now=_typing_now, typing=1)[0], False)
+
+_scores = _cadence.detector_scores([
+    ("Lain", "hello", _typing_now - 1000),
+    ("the bot", "unprompted remark nobody answered", _typing_now - 900),
+    ("Lain", "hey lain, what is 2+2", _typing_now - 250),
+    ("the bot", "4", _typing_now - 230),
+])
+check("FIR counts an unanswered unprompted line as a false interruption",
+      _scores["fir"], 1.0)
+check("MIR counts an answered direct call as not missed",
+      _scores["mir"], 0.0)
+_scores_missed = _cadence.detector_scores([
+    ("Lain", "hey lain, what is 2+2", _typing_now - 500),
+])
+check("MIR counts an unanswered direct call as a missed intervention",
+      _scores_missed["mir"], 1.0)
+
+# Learner order regression: state.dirty must survive load_state.
+_old_get = storage.db_get_proactive_state
+_old_set = storage.db_set_proactive_state
+_written = {}
+storage.db_get_proactive_state = lambda cid: {}
+storage.db_set_proactive_state = lambda cid, fields: _written.update(fields)
+try:
+    _st_order = proactive.state_for("test-order-gate")
+    _st_order.loaded = False
+    asyncio.run(proactive.load_state("test-order-gate"))
+    _st_order.end_gap = 330.0
+    proactive._changed(_st_order, "end_gap")
+    asyncio.run(proactive.save_state("test-order-gate"))
+finally:
+    storage.db_get_proactive_state = _old_get
+    storage.db_set_proactive_state = _old_set
+check("learned end_gap is persisted when marked dirty after load_state",
+      _written.get("end_gap"), "330.0")
+
+# DiscussLLM intervention taxonomy when solving an opening problem.
+async def _check_discussllm_prompt():
+    seen = []
+    async def _fake(model, messages, max_tokens=120, thinking=False):
+        seen.append(messages[0]["content"])
+        return "QUIET - nothing worth saying"
+    real = proactive._complete
+    proactive._complete = _fake
+    try:
+        await proactive.decide_moment(
+            bot_name="Lain", people="Lain, jade_m8", channel_name="model",
+            lines=_typing_lines, now=_typing_now,
+            initial_problem="how do we model the arrivals")
+    finally:
+        proactive._complete = real
+    check_true("ended-conversation decision is narrowed to value-adding interventions",
+               seen and "factual correction" in seen[0]
+               and "Do NOT choose check_in" in seen[0])
+
+asyncio.run(_check_discussllm_prompt())
+
 print()
 print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
