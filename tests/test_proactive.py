@@ -1613,6 +1613,32 @@ _sparse = _cadence.current(
 check("two sparse messages are not a conversation",
       _sparse.group_active, False)
 
+# Who is speaking matters, not just how many speakers: one person firing
+# off rapid messages (346 such windows in 38 days of #model) is as busy as
+# a two-person exchange, and interjecting is the same mistake.
+_who_now = _time.time()
+_rapid = [
+    ("Lain", "But statistically speaking...", _who_now - 240),
+    ("Lain", "How about ovulation", _who_now - 180),
+    ("Lain", "Hmm whats the affect of ovulation", _who_now - 120),
+    ("Lain", "Search online to see do industry even value those two",
+     _who_now - 60),
+]
+_c_rapid = _cadence.current(_rapid, now=_who_now)
+check("one fast speaker counts as an active conversation",
+      _c_rapid.group_active, True)
+check("and the dominant speaker is recorded",
+      _c_rapid.speed["dominant"], "Lain")
+check("with their message count", _c_rapid.speed["dominant_msgs"], 4)
+_c_other = _cadence.current(
+    [("Lain", "<@1149116503006924850> hows the market", _who_now - 180),
+     ("Lain", "<@1149116503006924850> gimme numbers", _who_now - 120)],
+    now=_who_now)
+check("talking to another bot also keeps the bot out",
+      _c_other.group_active, True)
+check_true("and the other-bot address is detected",
+           _c_other.speed["to_other_bot"])
+
 print()
 print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")

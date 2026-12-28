@@ -19,7 +19,9 @@ one quiet afternoon cannot set it to an hour.
 """
 
 import math
+import re
 import statistics
+from collections import Counter
 from dataclasses import dataclass, field
 
 import topics
@@ -33,6 +35,9 @@ MIN_SAMPLES = 25
 DEFAULT_ACTIVE_RATE = 0.6       # msgs/min, before a room has history
 ACTIVE_SPEAKER_TARGET = 0.80    # rate at which >=80% of windows are multi-person
 ACTIVE_WINDOW = 300.0           # 5 minutes
+SINGLE_BURST_MIN = 3            # 3+ messages from one person = they are
+                                # working through something, stay out
+OTHER_BOT = re.compile(r"<@!?(\d+)>")
 
 
 
@@ -117,13 +122,25 @@ class Conversation:
 
     @property
     def group_active(self) -> bool:
-        """Are several people actively talking to each other right now?
+        """Is somebody actively working through something right now?
 
-        Silence alone is not enough: two isolated messages an hour apart
-        are not a conversation. The rate of exchange is what makes it one.
+        It is not just the number of speakers. One person firing off five
+        messages in two minutes - thinking out loud, asking a series of
+        questions, or talking to another bot - is as busy as a room with
+        two speakers, and interjecting is the same mistake. Two isolated
+        messages an hour apart are not, because the rate is low.
         """
-        return (not self.ended and self.humans >= 2
-                and self.speed.get("rate", 0) >= self.active_rate)
+        if self.ended:
+            return False
+        # Somebody talking to a different bot in the room is not our turn,
+        # at any rate while the exchange is still live.
+        if self.speed.get("to_other_bot") and self.speed.get("msgs"):
+            return True
+        if self.speed.get("rate", 0) < self.active_rate:
+            return False
+        if self.humans >= 2:
+            return True
+        return self.speed.get("dominant_msgs", 0) >= SINGLE_BURST_MIN
 
     @property
     def labels(self) -> list[str]:
@@ -214,11 +231,21 @@ def chat_speed(items, *, now: float | None = None,
     n = len(recent)
     rate = n / (window / 60.0)
     speakers = {r[0] for r in recent}
+    counts = Counter(r[0] for r in recent)
+    dominant, dominant_msgs = (counts.most_common(1)[0] if counts
+                               else ("", 0))
+    # Is this person firing messages at another bot in the room? Even a
+    # single rapid speaker talking to NeoChatty is not our turn.
+    to_other_bot = any(OTHER_BOT.search(r[1]) for r in recent)
     gaps = [recent[i][2] - recent[i - 1][2] for i in range(1, n)]
     return {
         "rate": round(rate, 2),
         "msgs": n,
         "speakers": len(speakers),
+        "who": sorted(speakers),
+        "dominant": dominant,
+        "dominant_msgs": dominant_msgs,
+        "to_other_bot": to_other_bot,
         "mean_gap": round(statistics.mean(gaps), 1) if gaps else 0.0,
     }
 
