@@ -309,7 +309,10 @@ def learn_active_rate(items, *, window: float = ACTIVE_WINDOW) -> tuple[float, d
 # 2 minutes is a missed intervention. This turns "does the detector work?"
 # into a number that can be tracked across changes.
 BOT_LABEL = "the bot"
-BOT_CALL = re.compile(r"\blain\b|<@!?\d+>", re.IGNORECASE)
+BOT_ID = "1569644550899630112"
+# Only calls to THIS bot count as a ground-truth SPEAK opportunity; a
+# mention of another person or another bot (<@some-other-id>) does not.
+BOT_CALL = re.compile(r"\blain\b|<@!?" + BOT_ID + r">", re.IGNORECASE)
 
 
 def detector_scores(items, *, bot: str = BOT_LABEL,
@@ -323,6 +326,12 @@ def detector_scores(items, *, bot: str = BOT_LABEL,
     """
     rows = sorted([x for x in (items or []) if len(x) >= 3 and x[2]],
                   key=lambda x: x[2])
+    # Tool rows are the bot's own machinery, not another speaker in the
+    # room; counting them as human lines would mark unanswered bot lines
+    # as "answered" and inflate every score.
+    rows = [x for x in rows if x[0] not in ("tool", "web_search",
+                                            "verify_claims", "sandbox",
+                                            "read_news")]
     unprompted = unprompted_answered = 0
     directs = directs_answered = 0
     for i, (who, text, when) in enumerate(rows):

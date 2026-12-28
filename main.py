@@ -1976,7 +1976,8 @@ async def _learn_room_end_gap(cid: str, now: float) -> None:
               else str(r.get("name") or "someone")),
              (r.get("content") or "").strip(), when)
             for r, when in zip(rows, stamps)
-            if (r.get("content") or "").strip()
+            if r.get("role") in ("assistant", "user")
+            and (r.get("content") or "").strip()
         ]
         scores = cadence.detector_scores(full)
         state = state_for(cid)
