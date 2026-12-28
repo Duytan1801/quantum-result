@@ -214,7 +214,8 @@ class ChannelState:
                  "day", "today", "awaiting_reply", "ignored", "subjects",
                  "hour_stamps", "silenced_until", "language",
                  "language_until", "dirty", "loaded", "last_decision",
-                 "last_decision_at", "reads", "subject_stamps", "people")
+                 "last_decision_at", "reads", "subject_stamps", "people",
+                 "end_gap", "end_gap_evidence", "solved_end")
 
     def __init__(self):
         # The people in this room, as "name|term" pairs. The state knows
@@ -222,6 +223,13 @@ class ChannelState:
         # Jade is "jade_m8" on Discord and "em" here, and a subject that
         # carries the username is a subject every line about it fails.
         self.people: list[str] = []
+        # The silence span that ends a conversation in THIS room,
+        # learned from its own history; the moment a group is done.
+        self.end_gap = 0.0
+        self.end_gap_evidence = ""
+        # The last conversation end point an answer was given for, so
+        # one ended conversation is solved once, not every minute.
+        self.solved_end = 0.0
         self.last_human = 0.0
         self.last_bot = 0.0
         self.last_proactive = 0.0
@@ -297,7 +305,8 @@ def state_for(channel_id: str) -> ChannelState:
 _STATE_FIELDS = ("last_proactive", "ignored", "subjects", "subject_stamps",
                  "hour_stamps", "silenced_until", "language", "language_until",
                  "day", "today", "awaiting_reply", "last_decision",
-                 "last_decision_at")
+                 "last_decision_at", "end_gap", "end_gap_evidence",
+                 "solved_end")
 
 
 def _state_fields(state: ChannelState) -> dict:
@@ -328,6 +337,9 @@ def _state_fields(state: ChannelState) -> dict:
         "awaiting_reply": str(state.awaiting_reply or 0.0),
         "last_decision": state.last_decision or "",
         "last_decision_at": str(state.last_decision_at or 0.0),
+        "end_gap": str(state.end_gap or 0.0),
+        "end_gap_evidence": state.end_gap_evidence or "",
+        "solved_end": str(state.solved_end or 0.0),
     }
 
 
@@ -357,6 +369,9 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
     state.today = int(_number("today"))
     state.last_decision = (fields.get("last_decision") or "").strip()
     state.last_decision_at = _number("last_decision_at")
+    state.end_gap = _number("end_gap")
+    state.end_gap_evidence = (fields.get("end_gap_evidence") or "").strip()
+    state.solved_end = _number("solved_end")
 
     entries = [s.strip() for s in (fields.get("subjects") or "").split("|")]
     # An entry written before the stamps is a subject with no known age,
@@ -817,8 +832,13 @@ def gate(channel_id: str, *, now: float | None = None, chat_on: bool = True,
 
     idle = (now - state.last_human) / 60
     idle_minutes = max(0, int(idle // 60))
-    if idle < PROACTIVE_MIN_IDLE_SECONDS / 60:
-        return False, f"the room was active {idle_minutes} minutes ago"
+    # The learned conversation-end silence replaces the old fixed two
+    # minutes once this room has enough history to measure it.
+    end_gap = (state.end_gap if state.end_gap > 0
+               else PROACTIVE_MIN_IDLE_SECONDS)
+    if (now - state.last_human) < end_gap:
+        return False, (f"the conversation is still going "
+                       f"({idle_minutes}m quiet, needs {int(end_gap // 60)}m)")
     if PROACTIVE_MAX_IDLE_MINUTES and idle > PROACTIVE_MAX_IDLE_MINUTES:
         return False, f"the room has been quiet for {int(idle // 60)} hours"
 
@@ -1617,7 +1637,8 @@ def _ended_subject(subject: str, when, now: float) -> bool:
 
 def _context_text(*, channel_name: str, people: str, lines, now: float,
                   news=None, idle_minutes=None, subjects=(),
-                  stamps=(), ignored: int = 0) -> str:
+                  stamps=(), ignored: int = 0,
+                  initial_problem: str = "") -> str:
     """The structured context the moment-decision reads.
 
     Every line carries when it was said, so a remark from five days ago
@@ -1642,6 +1663,16 @@ def _context_text(*, channel_name: str, people: str, lines, now: float,
     ]
     if idle_minutes is not None:
         body.append(f"The room has been quiet for {int(idle_minutes)} minutes.")
+    if initial_problem:
+        body.append(
+            "The conversation just finished. Its opening problem was: "
+            f'"{initial_problem[:240]}"\n'
+            "The room did not call you directly, so you stayed out while "
+            "they worked it out. Now that they are done, give a solution "
+            "to THAT problem - what the answer is, or what they should do "
+            "next - not a check-in, not a question, not a remark about "
+            "something else."
+        )
 
     # Who is actually here now, versus who spoke days ago. A room where
     # Jade last spoke five days ago is not a room where Jade is present,
@@ -2154,7 +2185,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
                      said_before=None,
                      people: str = "", channel_name: str = "",
                      now: float | None = None, news=None,
-                     model: str = "") -> str:
+                     model: str = "", initial_problem: str = "") -> str:
     """Try to say one unprompted thing in this channel.
 
     Returns the message that was sent, or "" if nothing was. Every step
@@ -2201,6 +2232,7 @@ async def speak_once(*, channel_id: str, channel, bot, bot_name: str,
         stamps=state.subject_stamps,
         reads=state.reads,
         ignored=state.ignored,
+        initial_problem=initial_problem,
     )
     if not kind:
         # Why it is quiet, in the room's own record. The first version of

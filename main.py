@@ -1,6 +1,7 @@
 """Discord bot entrypoint: bot setup, commands, and event handlers."""
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -1070,6 +1071,11 @@ def proactive_status():
         out.append(f"    unanswered: {state.ignored}  this hour: {hour}  "
                    f"quiet for: {quiet_for}m  "
                    f"language: {language}")
+        if state.end_gap:
+            out.append(f"    conversation-end gap: {int(state.end_gap)}s "
+                       f"({state.end_gap_evidence})")
+        if state.solved_end:
+            out.append(f"    last conversation solved at: {int(state.solved_end)}")
         try:
             model = asyncio.run(_room_model(cid))
         except Exception:
@@ -1910,6 +1916,56 @@ async def _pro_active_tick():
             break
 
 
+# How often to recalculate a room's conversation-end silence from its own
+# history. Twenty minutes is fast enough to adapt to a room whose rhythm
+# changes, and rare enough that the history read is not on the hot path.
+END_GAP_LEARN_SECONDS = 1200
+_last_end_gap_learn = 0.0
+
+
+async def _learn_room_end_gap(cid: str, now: float) -> None:
+    """Measure and store the silence that ends a conversation here."""
+    global _last_end_gap_learn
+    if now - _last_end_gap_learn < END_GAP_LEARN_SECONDS:
+        return
+    _last_end_gap_learn = now
+    try:
+        from presence import channel_scope
+        from proactive import state_for, _changed
+        from storage import db_get_history_all
+        import cadence
+
+        rows = await db_get_history_all([channel_scope(cid)])
+        items = []
+        for row in (rows or []):
+            if row.get("role") != "user":
+                continue
+            text = (row.get("content") or "").strip()
+            stamp = row.get("created_at")
+            try:
+                from datetime import datetime, timezone
+
+                when = (datetime.fromisoformat(
+                    str(stamp).replace("+00", "+00:00"))
+                    .replace(tzinfo=timezone.utc).timestamp())
+            except Exception:
+                continue
+            if text and when:
+                items.append((str(row.get("name") or "someone"), text, when))
+        gap, evidence = cadence.learn_end_gap(items)
+        state = state_for(cid)
+        if state.end_gap != gap:
+            state.end_gap = gap
+            _changed(state, "end_gap")
+        state.end_gap_evidence = json.dumps(evidence)
+        _changed(state, "end_gap_evidence")
+        print(f"cadence: {cid} conversation-end gap {gap:.0f}s "
+              f"({evidence})")
+    except Exception as exc:
+        print(f"cadence: could not learn the end gap in {cid}: "
+              f"{str(exc)[:120]}")
+
+
 async def _tick_once():
     """Look at every channel that has chat on, and decide about each.
 
@@ -1942,6 +1998,7 @@ async def _tick_once():
     for cid in channels:
         if is_detached(cid):
             continue
+        await _learn_room_end_gap(cid, now)
 
         # The bot's own record of this room. It is stored in the
         # database, so a deploy - and the bot is deployed whenever it is
@@ -2048,6 +2105,26 @@ async def _tick_channel(cid: str, news, now: float) -> None:
         # own lines, so the people have to be in the window to begin
         # with - and they are the voice anchor, and the language.
         lines = await _recent_messages_timed(channel, limit=30)
+        # When a group conversation has just ended, its opening problem
+        # is what gets solved - once per end point, not every minute.
+        initial_problem = ""
+        try:
+            import cadence
+            from proactive import _changed
+
+            gap = state.end_gap or cadence.DEFAULT_END_GAP
+            conv = cadence.current(lines, now=now, end_gap=gap)
+            if (conv.ended and conv.initial_problem
+                    and state.solved_end < conv.last_human):
+                initial_problem = conv.initial_problem
+                state.solved_end = conv.last_human
+                _changed(state, "solved_end")
+                print(f"cadence: {cid} conversation ended at "
+                      f"{int(conv.last_human)}; answering the initial "
+                      f"problem: {initial_problem[:80]!r}")
+        except Exception as exc:
+            print(f"cadence: conversation-end check skipped: "
+                  f"{str(exc)[:100]}")
         # And the repeat check's own window, at full length. The classifier's
         # thirty messages are cut to three hundred characters each, which is
         # right for deciding whether a laugh is for the bot and wrong for
@@ -2081,6 +2158,7 @@ async def _tick_channel(cid: str, news, now: float) -> None:
                         now=now,
                         news=news,
                         model=await _room_model(cid),
+                        initial_problem=initial_problem,
                     ),
                     timeout=float(os.getenv("SPEAK_ONCE_TIMEOUT", "300")))
         except asyncio.TimeoutError:
@@ -3011,6 +3089,28 @@ async def on_message(message):
                     and not for_me and not content.startswith("!")
                     and not algorithm.is_reaction(content)
                     and not mentioned_others(message, bot.user.id)):
+                # In a group conversation, stay out of it until the people
+                # are done, unless they called Lain directly (handled above
+                # by `decision.reply` / `for_me`). The bot's job is to
+                # solve the opening problem once the conversation ends,
+                # not to interject mid-argument.
+                try:
+                    import cadence
+                    from proactive import state_for
+
+                    end_gap = state_for(channel_id).end_gap or cadence.DEFAULT_END_GAP
+                    active = cadence.current(
+                        await _recent_messages_timed(message.channel, limit=30),
+                        now=time.time(), end_gap=end_gap)
+                    if active.humans >= 2 and not active.ended:
+                        print(f"staying quiet in {channel_id}: a group "
+                              f"conversation is still going "
+                              f"({active.humans} people)")
+                        await _store_room_message(message, channel_id)
+                        return
+                except Exception as exc:
+                    print(f"cadence: group-conversation check skipped: "
+                          f"{str(exc)[:100]}")
                 model_decides = True
 
             if not decision.reply and not model_decides and not for_me:

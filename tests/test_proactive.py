@@ -1530,6 +1530,44 @@ _ctx_topic = proactive._context_text(
 check_true("the moment context groups related lines into topics",
            "Topics in this room (related lines go together):" in _ctx_topic)
 
+# Group-conversation cadence: learn the silence that ends a conversation
+# from the room's own gaps, and carry its opening problem into the answer.
+import cadence as _cadence
+
+_t0 = _time.time()
+_dialogue = [
+    ("jade_m8", "can we use stochastic processes for the exam problem?",
+     _t0 - 900),
+    ("Lain", "wait which exam are we talking about", _t0 - 840),
+    ("jade_m8", "the biostat one, how do we model the arrivals",
+     _t0 - 780),
+    ("Lain", "poisson process i think, let me check the rate", _t0 - 720),
+    ("jade_m8", "ok good", _t0 - 660),
+]
+_gap, _ev = _cadence.learn_end_gap(_dialogue)
+check_true("learn_end_gap returns a bounded positive span",
+           0 < _gap <= _cadence.MAX_END_GAP)
+check_true("and reports the evidence it used", "samples" in _ev)
+_mid = _cadence.current(_dialogue, now=_dialogue[-1][2] + 60,
+                        end_gap=_cadence.DEFAULT_END_GAP)
+check("a group conversation is not ended while they are talking",
+      _mid.ended, False)
+check("and it knows more than one person is in it", _mid.humans, 2)
+check_true("and it remembers the opening problem",
+           "stochastic processes" in _mid.initial_problem)
+_done = _cadence.current(_dialogue, now=_dialogue[-1][2] + _cadence.DEFAULT_END_GAP + 30,
+                         end_gap=_cadence.DEFAULT_END_GAP)
+check("the conversation ends after the learned silence", _done.ended, True)
+check_true("with the same initial problem ready to solve",
+           "stochastic processes" in _done.initial_problem)
+_ctx_end = proactive._context_text(
+    channel_name="model", people="Lain, jade_m8",
+    lines=_dialogue[:3], now=_done.ended_at,
+    initial_problem=_done.initial_problem)
+check_true("the moment decision is told to solve the initial problem",
+           "The conversation just finished. Its opening problem was:" in _ctx_end
+           and "give a solution" in _ctx_end)
+
 print()
 print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
