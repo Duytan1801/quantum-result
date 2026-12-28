@@ -215,7 +215,8 @@ class ChannelState:
                  "hour_stamps", "silenced_until", "language",
                  "language_until", "dirty", "loaded", "last_decision",
                  "last_decision_at", "reads", "subject_stamps", "people",
-                 "end_gap", "end_gap_evidence", "solved_end")
+                 "end_gap", "end_gap_evidence", "solved_end",
+                 "active_rate")
 
     def __init__(self):
         # The people in this room, as "name|term" pairs. The state knows
@@ -230,6 +231,8 @@ class ChannelState:
         # The last conversation end point an answer was given for, so
         # one ended conversation is solved once, not every minute.
         self.solved_end = 0.0
+        # The chat speed that counts as a live group conversation here.
+        self.active_rate = 0.0
         self.last_human = 0.0
         self.last_bot = 0.0
         self.last_proactive = 0.0
@@ -306,7 +309,7 @@ _STATE_FIELDS = ("last_proactive", "ignored", "subjects", "subject_stamps",
                  "hour_stamps", "silenced_until", "language", "language_until",
                  "day", "today", "awaiting_reply", "last_decision",
                  "last_decision_at", "end_gap", "end_gap_evidence",
-                 "solved_end")
+                 "solved_end", "active_rate")
 
 
 def _state_fields(state: ChannelState) -> dict:
@@ -340,6 +343,7 @@ def _state_fields(state: ChannelState) -> dict:
         "end_gap": str(state.end_gap or 0.0),
         "end_gap_evidence": state.end_gap_evidence or "",
         "solved_end": str(state.solved_end or 0.0),
+        "active_rate": str(state.active_rate or 0.0),
     }
 
 
@@ -372,6 +376,7 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
     state.end_gap = _number("end_gap")
     state.end_gap_evidence = (fields.get("end_gap_evidence") or "").strip()
     state.solved_end = _number("solved_end")
+    state.active_rate = _number("active_rate")
 
     entries = [s.strip() for s in (fields.get("subjects") or "").split("|")]
     # An entry written before the stamps is a subject with no known age,
@@ -1446,7 +1451,8 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                         lines, now: float, news=None,
                         idle_minutes=None, subjects=(), avoid: str = "",
                         reads=(),
-                        stamps=(), ignored: int = 0) -> tuple[str, str, str, int, str]:
+                        stamps=(), ignored: int = 0,
+                        initial_problem: str = "") -> tuple[str, str, str, int, str]:
     """Does the bot have something it wants to say?
 
     The small model reads the room and answers with one of the three
@@ -1470,7 +1476,8 @@ async def decide_moment(*, bot_name: str, people: str, channel_name: str,
                              lines=lines, now=now, news=news,
                              idle_minutes=idle_minutes,
                              subjects=subjects,
-                             stamps=stamps, ignored=ignored)
+                             stamps=stamps, ignored=ignored,
+                             initial_problem=initial_problem)
     prompt = MOMENT_PROMPT.format(bot_name=bot_name, people=people,
                                    context=context)
     # Only the subjects that are still fresh count as "already brought

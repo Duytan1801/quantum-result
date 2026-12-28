@@ -1568,6 +1568,51 @@ check_true("the moment decision is told to solve the initial problem",
            "The conversation just finished. Its opening problem was:" in _ctx_end
            and "give a solution" in _ctx_end)
 
+# The live deploy broke with "decide_moment() got an unexpected keyword
+# argument 'initial_problem'" because the unit tests only called
+# _context_text directly, never the real call chain. Exercise it here.
+async def _check_decide_moment_initial_problem():
+    import proactive as _p
+
+    seen = []
+
+    async def _fake_complete(model, messages, max_tokens=120, thinking=False):
+        seen.append(messages[0]["content"])
+        return "QUIET - nothing worth saying"
+
+    real = _p._complete
+    _p._complete = _fake_complete
+    try:
+        await _p.decide_moment(
+            bot_name="Lain", people="Lain, jade_m8",
+            channel_name="model", lines=[("Lain", "hi", _time.time())],
+            now=_time.time(), initial_problem="how do we model the arrivals")
+    finally:
+        _p._complete = real
+    check_true("decide_moment accepts initial_problem and passes it to the prompt",
+               seen and "how do we model the arrivals" in seen[0])
+
+
+asyncio.run(_check_decide_moment_initial_problem())
+
+# Chat speed distinguishes a live group conversation from isolated lines.
+_rate, _rev = _cadence.learn_active_rate(_dialogue)
+check_true("learn_active_rate returns a bounded positive speed",
+           0 < _rate <= 4.0)
+check_true("and reports how many windows it measured", "samples" in _rev)
+_fast = _cadence.current(_dialogue, now=_dialogue[-1][2] + 10,
+                         end_gap=_cadence.DEFAULT_END_GAP,
+                         active_rate=_cadence.DEFAULT_ACTIVE_RATE)
+check_true("a fast multi-speaker exchange counts as a live conversation",
+           _fast.group_active and _fast.speed["rate"] >= _cadence.DEFAULT_ACTIVE_RATE)
+check_true("and it carries the opening problem to solve later",
+           "stochastic processes" in _fast.initial_problem)
+_sparse = _cadence.current(
+    [("jade_m8", "hi", _t0 - 3600), ("Lain", "hello", _t0 - 1800)],
+    now=_t0 - 1700, end_gap=_cadence.DEFAULT_END_GAP)
+check("two sparse messages are not a conversation",
+      _sparse.group_active, False)
+
 print()
 print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")

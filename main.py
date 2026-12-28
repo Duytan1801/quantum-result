@@ -1073,6 +1073,7 @@ def proactive_status():
                    f"language: {language}")
         if state.end_gap:
             out.append(f"    conversation-end gap: {int(state.end_gap)}s "
+                       f"| active chat speed: {state.active_rate} msg/min "
                        f"({state.end_gap_evidence})")
         if state.solved_end:
             out.append(f"    last conversation solved at: {int(state.solved_end)}")
@@ -1953,14 +1954,19 @@ async def _learn_room_end_gap(cid: str, now: float) -> None:
             if text and when:
                 items.append((str(row.get("name") or "someone"), text, when))
         gap, evidence = cadence.learn_end_gap(items)
+        rate, rate_ev = cadence.learn_active_rate(items)
         state = state_for(cid)
         if state.end_gap != gap:
             state.end_gap = gap
             _changed(state, "end_gap")
-        state.end_gap_evidence = json.dumps(evidence)
+        if state.active_rate != rate:
+            state.active_rate = rate
+            _changed(state, "active_rate")
+        state.end_gap_evidence = json.dumps(
+            {"end": evidence, "rate": rate_ev})
         _changed(state, "end_gap_evidence")
-        print(f"cadence: {cid} conversation-end gap {gap:.0f}s "
-              f"({evidence})")
+        print(f"cadence: {cid} conversation-end gap {gap:.0f}s, "
+              f"active chat speed {rate} msg/min ({rate_ev})")
     except Exception as exc:
         print(f"cadence: could not learn the end gap in {cid}: "
               f"{str(exc)[:120]}")
@@ -2113,7 +2119,9 @@ async def _tick_channel(cid: str, news, now: float) -> None:
             from proactive import _changed
 
             gap = state.end_gap or cadence.DEFAULT_END_GAP
-            conv = cadence.current(lines, now=now, end_gap=gap)
+            conv = cadence.current(
+                lines, now=now, end_gap=gap,
+                active_rate=state.active_rate or cadence.DEFAULT_ACTIVE_RATE)
             if (conv.ended and conv.initial_problem
                     and state.solved_end < conv.last_human):
                 initial_problem = conv.initial_problem
@@ -3098,14 +3106,17 @@ async def on_message(message):
                     import cadence
                     from proactive import state_for
 
-                    end_gap = state_for(channel_id).end_gap or cadence.DEFAULT_END_GAP
+                    st = state_for(channel_id)
                     active = cadence.current(
                         await _recent_messages_timed(message.channel, limit=30),
-                        now=time.time(), end_gap=end_gap)
-                    if active.humans >= 2 and not active.ended:
+                        now=time.time(),
+                        end_gap=st.end_gap or cadence.DEFAULT_END_GAP,
+                        active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE)
+                    if active.group_active:
                         print(f"staying quiet in {channel_id}: a group "
                               f"conversation is still going "
-                              f"({active.humans} people)")
+                              f"({active.humans} people, "
+                              f"{active.speed.get('rate')} msg/min)")
                         await _store_room_message(message, channel_id)
                         return
                 except Exception as exc:
