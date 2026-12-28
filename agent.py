@@ -1961,14 +1961,26 @@ async def get_nvidia_response_full(user_id, user_message, channel=None,
     except Exception as exc:
         print(f"kaggle status check failed: {exc}")
 
-    messages = [
-        {"role": "system",
-         "content": build_system_prompt(user_facts, kaggle_hint, shared=shared,
-                                        speaker=speaker, roster=roster,
-                                        bot_name=bot_name,
-                                        bot_aliases=bot_aliases,
-                                        news=news)}
-    ]
+    system_text = build_system_prompt(
+        user_facts, kaggle_hint, shared=shared, speaker=speaker,
+        roster=roster, bot_name=bot_name, bot_aliases=bot_aliases, news=news)
+
+    # Group the room into topics and focus the answer on the one this
+    # message belongs to. In a room where several threads run together,
+    # the full chronological history mixes them; this tells the model
+    # which lines belong to the current thread and when they were said.
+    if shared and history:
+        try:
+            from context import topic_context_block
+
+            block = topic_context_block(
+                history, user_message, show_names=shared)
+            if block:
+                system_text += "\n\n" + block
+        except Exception as exc:
+            print(f"topic context skipped: {str(exc)[:100]}")
+
+    messages = [{"role": "system", "content": system_text}]
     messages.extend(history_to_messages(history, show_names=shared))
 
     # If the user attached pictures, hand them to the vision model.

@@ -1724,6 +1724,23 @@ def _context_text(*, channel_name: str, people: str, lines, now: float,
         tag = f" [{age}]" if age else ""
         body.append(f"-{tag} {pair[0]}: {pair[1][:180]}")
 
+    # Related lines belong together, not scattered through a flat wall.
+    # This is how the bot sees that "Các công thức trick", "Thêm 10 cái
+    # nữa" and "lợi dụng các trick ma trận" are one thread, and that a
+    # market question and a weather question are two different ones.
+    if any(len(pair) > 2 and pair[2] for pair in recent):
+        import topics as topic_mod
+
+        grouped = topic_mod.cluster(recent)
+        if grouped:
+            body.append("")
+            body.append("Topics in this room (related lines go together):")
+            for t in grouped:
+                span = _age_label(t.last_at, now)
+                ended = " [OVER - do not bring up]" if t.ended(now) else ""
+                body.append(f"- {t.label} [{span} ago]{ended}: "
+                            + " / ".join(p[1][:70] for p in t.messages[-3:]))
+
     # The news the room's other channel has been given. This is not a
     # subject on its own - it is what Lain knows about today. A person
     # in a room has read some of this; the question is whether it has

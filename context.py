@@ -600,3 +600,86 @@ def trim_context(messages: list, budget: int = None) -> list:
 
     kept = [m for i, m in enumerate(body) if i not in dropped]
     return head + kept
+
+
+def topic_context_block(history: list, user_message: str, *,
+                        now: float | None = None,
+                        show_names: bool = True,
+                        max_lines: int = 8) -> str:
+    """A short, topic-focused view of the room for the answering model.
+
+    The full history is still passed as the conversation; this block sits
+    in the system prompt to tell the model which of those lines belong to
+    the same thread as the message it is answering, and when each was
+    said. In a room where three conversations run at once, that is the
+    difference between answering the current topic and mixing them.
+    """
+    import time as _time
+
+    import topics as topic_mod
+
+    now = now if now is not None else _time.time()
+    items = []
+    for row in (history or []):
+        if row.get("role") == "tool":
+            continue
+        content = (row.get("content") or "").strip()
+        if not content:
+            continue
+        who = ("the bot" if row.get("role") == "assistant"
+               else (str(row.get("name") or "someone")
+                     if show_names else "someone"))
+        raw = row.get("created_at")
+        when = 0.0
+        if raw:
+            try:
+                from datetime import datetime, timezone
+
+                when = (datetime.fromisoformat(str(raw).replace("+00", "+00:00"))
+                        .replace(tzinfo=timezone.utc).timestamp())
+            except Exception:
+                try:
+                    when = float(raw)
+                except (TypeError, ValueError):
+                    when = 0.0
+        items.append((who, content, when))
+
+    ts = topic_mod.cluster(items)
+    if not ts:
+        return ""
+    focused = topic_mod.focus(user_message or "", ts)
+    # If the message did not clearly match a topic, the most recently
+    # active one is the thread it is most likely continuing.
+    if focused is None:
+        timed = [t for t in ts if t.last_at]
+        focused = max(timed, key=lambda t: t.last_at, default=ts[-1])
+
+    def _age(when: float) -> str:
+        if not when:
+            return ""
+        age = now - when
+        if age < 90:
+            return "just now"
+        if age < 3600:
+            return f"{int(age // 60)}m ago"
+        if age < 86400:
+            return f"{int(age // 3600)}h ago"
+        return f"{int(age // 86400)}d ago"
+
+    lines = [
+        "Topic context for the message you are answering:",
+        f"- This message belongs to the topic: {focused.label}"
+        + (" (that event is over)" if focused.ended(now) else ""),
+        "- Lines in that topic, oldest first:"
+    ]
+    for who, text, when in focused.messages[-max_lines:]:
+        if topic_mod.is_noise(text):
+            continue  # "🔍 Searching the web..." is machinery, not the thread
+        tag = f" [{_age(when)}]" if when else ""
+        lines.append(f'  {who}{tag}: {text[:180].replace(chr(10), " ")}')
+    others = [t for t in ts if t is not focused and (now - t.last_at) < 6 * 3600]
+    if others:
+        lines.append("- Other recent topics in this room (do not mix them "
+                     "into the answer): "
+                     + "; ".join(t.label for t in others[-4:]))
+    return "\n".join(lines)

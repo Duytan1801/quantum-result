@@ -1068,6 +1068,29 @@ def build_proactive_turn(*, bot_name: str = "Lain", news=None, found="",
             parts.append("The room (time of each message):\n"
                          + "\n".join(room) + "\n")
 
+        # Group related lines into topics and put the one this subject
+        # belongs to first, so the line is about that conversation rather
+        # than the last few unrelated messages in the channel.
+        if any(len(pair) > 2 and pair[2] for pair in items):
+            import topics as topic_mod
+
+            grouped = topic_mod.cluster(items)
+            match = topic_mod.focus(target, grouped) if target else None
+            if match is not None:
+                focused = [
+                    f"{bot_name if p[0] == 'the bot' else p[0]}: "
+                    f"{(p[1] or '').strip()[:220]}"
+                    for p in match.messages[-6:] if (p[1] or "").strip()
+                ]
+                if focused:
+                    parts.append(
+                        f"The thread this subject belongs to "
+                        f"({match.label}):\n" + "\n".join(focused) + "\n"
+                        "- Her line is about THIS thread and what is still "
+                        "unsettled in it, not about the other topics in "
+                        "the room.\n"
+                    )
+
     parts.append(f"{bot_name}:")
     return "\n".join(parts)
 

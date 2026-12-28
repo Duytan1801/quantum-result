@@ -1490,6 +1490,46 @@ check_true("the line-writing context carries the current time",
 check_true("and the age of each room line", "[5d ago]" in _turn
            and "[3m ago]" in _turn)
 
+# Topic-based context: related lines go together, and the answer focuses
+# on the topic the message belongs to instead of a flat chronological wall.
+import topics as _topics
+from context import topic_context_block as _topic_block
+from datetime import datetime, timezone as _tz
+
+_t_now = _time.time()
+_t_items = [
+    ("Lain", "hows the market", _t_now - 600),
+    ("the bot", "vn-index closed down 2.15% today", _t_now - 590),
+    ("Lain", "hows the weather", _t_now - 400),
+    ("the bot", "basically dry all day, 12% rain", _t_now - 390),
+    ("Lain", "why is jade so cute", _t_now - 100),
+]
+_t_topics = _topics.cluster(_t_items)
+check_true("related market lines cluster together",
+           any("market" in t.label and len(t.messages) >= 2 for t in _t_topics))
+check_true("the weather exchange is its own topic",
+           any("weather" in t.label and len(t.messages) >= 2 for t in _t_topics))
+check_true("focus picks the matching topic",
+           "cute" in (_topics.focus("why is jade so cute", _t_topics).label or ""))
+
+_t_hist = [
+    {"role": "assistant" if _who == "the bot" else "user",
+     "name": _who, "content": t,
+     "created_at": datetime.fromtimestamp(w, tz=_tz.utc).isoformat()}
+    for _who, t, w in _t_items
+]
+_blk = _topic_block(_t_hist, "hows the market")
+check_true("the answer context names the related topic",
+           "market" in _blk and "vn-index" in _blk)
+check_true("and keeps other topics out of the focused lines",
+           "12% rain" not in _blk)
+check_true("and skips status lines", "Searching the web" not in _blk)
+_ctx_topic = proactive._context_text(
+    channel_name="model", people="Lain, jade_m8", lines=_t_items,
+    now=_t_now, idle_minutes=2)
+check_true("the moment context groups related lines into topics",
+           "Topics in this room (related lines go together):" in _ctx_topic)
+
 print()
 print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
