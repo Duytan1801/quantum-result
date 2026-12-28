@@ -56,6 +56,7 @@ from tools import (
     read_pdf,
     search_papers,
     verify_claims,
+    research_bundle,
     web_fetch,
     web_links,
     web_search,
@@ -74,6 +75,7 @@ STATUS_LABELS = {
     "wolfram_alpha": "🧮 Computing...",
     "web_search": "🔍 Searching the web...",
     "web_fetch": "📖 Reading the page...",
+    "research_bundle": "📚 Gathering the sources...",
     "web_links": "🗺️ Mapping the site...",
     "search_papers": "📚 Searching academic papers...",
     "paper_details": "📚 Looking up the paper...",
@@ -434,6 +436,12 @@ async def _run_tool(name: str, args: dict, channel=None, user_id=None) -> str:
             args.get("url", ""),
             bool(args.get("same_site", True)),
             int(args.get("limit") or 25),
+        )
+    if name == "research_bundle":
+        return await research_bundle(
+            args.get("query", ""),
+            args.get("count", 6),
+            args.get("pages", tools.BUNDLE_MAX_PAGES),
         )
     if name == "read_file":
         return await read_file(args.get("file_path", ""))

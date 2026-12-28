@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import time
 import traceback
 
@@ -952,6 +953,12 @@ def health():
         "on_ready_at": READY.get("at"),
         "login_tries": waits,
     }
+    try:
+        from latex_render import renderer_status
+
+        body["math"] = renderer_status()
+    except Exception as exc:
+        body["math"] = {"mode": "unavailable", "error": str(exc)[:120]}
     if ok:
         # Keep the container warm: a request that leaves the process may
         # not count as traffic for the platform that is deciding whether to
@@ -2659,6 +2666,7 @@ def _watch_gateway():
 
 
 GATEWAY: dict = {"ok": False, "at": 0.0}
+_SHUTDOWN = False
 
 
 @bot.event
@@ -2817,6 +2825,8 @@ async def on_ready():
 
 @bot.event
 async def on_message(message):
+    if _SHUTDOWN:
+        return
     if message.author == bot.user:
         return
     # Ignore other bots to avoid feedback loops.
@@ -3514,6 +3524,42 @@ async def _run_bot():
     """
     token = os.environ["DISCORD_TOKEN"]
     _resolve_discord_route()
+
+    # A deploy kills the old process with SIGTERM. Without a handler that
+    # cut answers off mid-sentence: the #model log shows a deploy at
+    # 04:37:30 landing in the middle of "vietnam là đất nước to nhất châu á"
+    # and leaving an empty assistant turn at 04:37:58, followed by
+    # "why u stop?". Wait for in-flight turns to finish before exiting,
+    # within the platform's termination grace, and stop taking new ones.
+    global _SHUTDOWN
+    _SHUTDOWN = False
+    loop = asyncio.get_running_loop()
+    stopping = asyncio.Event()
+
+    def _on_sigterm():
+        global _SHUTDOWN
+        _SHUTDOWN = True
+        stopping.set()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+    except (NotImplementedError, RuntimeError):
+        signal.signal(signal.SIGTERM, lambda _sig, _frame: _on_sigterm())
+
+    async def _drain_before_exit():
+        await stopping.wait()
+        print("shutdown: waiting for in-flight replies", flush=True)
+        from proactive import STATE
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            if not any(_channel_lock(cid).locked() for cid in STATE):
+                break
+            await asyncio.sleep(0.25)
+        print("shutdown: draining done", flush=True)
+        os._exit(0)
+
+    asyncio.create_task(_drain_before_exit())
+
     waited = 0.0
     outage_reported = False
     while True:

@@ -3,8 +3,11 @@
 Each tool is an async function plus a JSON-schema description the model sees.
 """
 
+import asyncio
 import contextvars
 import os
+import re
+from urllib.parse import urlparse
 
 import httpx
 
@@ -219,6 +222,79 @@ async def web_search(query: str, count: int = 5, freshness: str = "noLimit",
 PAGE_TEXT_LIMIT = 12000
 LINKS_LIMIT = 30
 
+# Key-free page reader (r.jina.ai): returns the page as clean Markdown with
+# no account or API key. The hosted scraper is still preferred when its key
+# is present, because it gives title, description and a site's link index;
+# this is the fallback that makes URL access actually work when that key is
+# absent or out of credits.
+JINA_READER_URL = os.getenv("JINA_READER_URL", "https://r.jina.ai").rstrip("/")
+JINA_TIMEOUT = float(os.getenv("JINA_TIMEOUT", "65"))
+_PRIVATE_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+_PRIVATE_PREFIXES = ("10.", "127.", "192.168.", "169.254.", "172.16.",
+                     "172.17.", "172.18.", "172.19.", "172.2", "172.30.",
+                     "172.31.")
+
+
+def _safe_url(url: str) -> str:
+    """Only public http(s) URLs get handed to the reader."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or not host:
+        raise ValueError("only http(s) URLs can be read")
+    if host in _PRIVATE_HOSTS or host.startswith(_PRIVATE_PREFIXES):
+        raise ValueError("private or local addresses cannot be read")
+    return url
+
+
+def _markdown_links(text: str, *, same_site: bool = True,
+                    base_url: str = "", limit: int = LINKS_LIMIT) -> list[str]:
+    """Pull distinct links out of a Markdown page."""
+    base = (urlparse(base_url).netloc or "").lower()
+    seen = set()
+    out = []
+    for href in re.findall(r"\[[^\]]{1,160}\]\((https?://[^)\s]+)\)", text):
+        href = href.rstrip(".,;)")
+        if same_site and base and urlparse(href).netloc.lower() != base:
+            continue
+        if href in seen:
+            continue
+        seen.add(href)
+        out.append(href)
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def _jina_read(url: str) -> dict:
+    """Read one public page through Jina Reader, with no API key."""
+    url = _safe_url(url.strip())
+    try:
+        async with httpx.AsyncClient(timeout=JINA_TIMEOUT,
+                                     follow_redirects=True) as client:
+            resp = await client.get(
+                f"{JINA_READER_URL}/{url}",
+                headers={"Accept": "text/plain", "X-Return-Format": "markdown"},
+            )
+    except Exception as exc:
+        return {"error": f"page reader error: {exc}"}
+    if resp.status_code != 200:
+        return {"error": f"page reader could not open the URL "
+                         f"(HTTP {resp.status_code})"}
+    raw = resp.text or ""
+    title = ""
+    for line in raw.splitlines()[:5]:
+        if line.startswith("Title: "):
+            title = line[7:].strip()
+    body = raw
+    marker = "Markdown Content:"
+    if marker in raw:
+        body = raw.split(marker, 1)[1].strip()
+    if not body.strip():
+        return {"error": "nothing readable came back from that URL"}
+    return {"title": title, "url": url, "text": body,
+            "links": _markdown_links(body, same_site=False,
+                                     base_url=url, limit=LINKS_LIMIT)}
+
 
 async def _scraper_get(tool: str, params: dict) -> dict:
     """One call to the scraper's REST API. Errors come back as text."""
@@ -264,19 +340,39 @@ async def web_fetch(url: str) -> str:
     if cached is not None:
         return cached
 
-    payload = await _scraper_get("web_fetch", {"url": url})
-    if payload.get("error"):
-        return f"Error: {payload['error']}"
-    page = _unwrap(payload)
+    try:
+        url = _safe_url(url)
+    except ValueError as exc:
+        return f"Error: {exc}"
+
+    page = {}
+    payload = {}
+    scraper_error = ""
+    if WEB_SCRAPER_API_KEY:
+        payload = await _scraper_get("web_fetch", {"url": url})
+        if payload.get("error"):
+            scraper_error = payload["error"]
+        else:
+            page = _unwrap(payload)
 
     text = (page.get("text") or page.get("markdown") or "").strip()
     if not text:
-        return (f"Error: nothing readable came back from {url}"
-                f"{'' if not page else ' - the page may need a sign-in'}")
+        # No scraper key, out of credits, or an unreadable page: try the
+        # key-free reader before giving up.
+        reader = await _jina_read(url)
+        if reader.get("error"):
+            reason = reader["error"]
+            if scraper_error:
+                reason += f" (scraper also said: {scraper_error})"
+            return f"Error: {reason}"
+        page = reader
+        text = (page.get("text") or "").strip()
 
     title = (page.get("title") or "").strip()
     description = (page.get("description") or "").strip()
     out = []
+    if scraper_error and "credits" in scraper_error.lower():
+        out.append(f"(note: hosted scraper: {scraper_error})")
     if title:
         out.append(f"# {title}")
     out.append(url)
@@ -326,19 +422,28 @@ async def web_links(url: str, same_site: bool = True,
     if cached is not None:
         return cached
 
-    payload = await _scraper_get("web_links", {
-        "url": url, "same_site": str(bool(same_site)).lower(), "limit": limit,
-    })
-    if payload.get("error"):
-        return f"Error: {payload['error']}"
-    page = _unwrap(payload)
+    page = {}
+    if WEB_SCRAPER_API_KEY:
+        payload = await _scraper_get("web_links", {
+            "url": url, "same_site": str(bool(same_site)).lower(),
+            "limit": limit,
+        })
+        if not payload.get("error"):
+            page = _unwrap(payload)
 
     links = page.get("links") or []
+    if not links:
+        # Without the scraper's site map key, read the page itself and
+        # take its links out of the Markdown.
+        fetched = await web_fetch(url)
+        hrefs = _markdown_links(fetched, same_site=bool(same_site),
+                                base_url=url, limit=limit)
+        links = [{"title": "", "url": h} for h in hrefs]
     if not links:
         return f"No links found on {url}."
 
     out = [f"Links from {url}:"]
-    for link in links:
+    for link in links[:limit]:
         if isinstance(link, dict):
             title = (link.get("title") or link.get("text") or "").strip()
             href = (link.get("url") or "").strip()
@@ -1342,7 +1447,192 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "research_bundle",
+            "description": ("Search the web, read the top distinct pages, and "
+                            "return one compact evidence dossier with cited "
+                            "passages. Use it when an answer is spread across "
+                            "several sources, when you need details from "
+                            "multiple pages, or when a search leaves the data "
+                            "scattered."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string",
+                              "description": "The research question"},
+                    "count": {"type": "integer",
+                              "description": "How many search results to consider (default 6, max 10)",
+                              "default": 6},
+                    "pages": {"type": "integer",
+                              "description": "How many distinct pages to read in full (default 4, max 4)",
+                              "default": 4},
+                },
+                "required": ["query"],
+            },
+        },
+    },
 ]
+
+# ---------------------------------------------------------------------------
+# One evidence bundle instead of scattered snippets
+# ---------------------------------------------------------------------------
+# A search returns up to ten pages, each clipped at 3,000 characters, and
+# the answer to a real question is usually split across three of them. The
+# model used to get a pile of fragments and have to issue several more tool
+# calls to piece them together - "the data is all over the places". This
+# does that work in one bounded step: search, read the distinct top pages,
+# rank their paragraphs against the actual question, and hand back a single
+# dossier where every passage carries the number of the source it came from.
+
+BUNDLE_MAX_PAGES = 4
+BUNDLE_PASSAGES_PER_PAGE = 2
+BUNDLE_PASSAGE_CHARS = 750
+BUNDLE_TEXT_LIMIT = 9500
+
+
+def _domain(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    parts = host.split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+
+
+def _parse_search_results(text: str) -> list[dict]:
+    """Turn web_search's Markdown blocks into (title, url, text) records."""
+    out = []
+    for block in re.split(r"(?=^### )", text or "", flags=re.M):
+        if not block.startswith("### "):
+            continue
+        lines = block.splitlines()
+        title = lines[0][4:].strip()
+        url = lines[1].strip() if len(lines) > 1 else ""
+        if not url.startswith("http"):
+            continue
+        body = "\n".join(lines[2:]).strip()
+        out.append({"title": title, "url": url, "text": body})
+    return out
+
+
+def _passages(text: str) -> list[str]:
+    """Readable paragraphs, long enough to carry a fact, short enough to cite."""
+    parts = re.split(r"\n\s*\n|\n(?=[A-Z0-9#*\-])", text or "")
+    return [p.strip() for p in parts
+            if 55 <= len(p.strip()) <= 2600]
+
+
+def _rank_passages(passages: list[tuple[int, str]], query: str) -> list[tuple[int, str, float]]:
+    """IDF-weighted lexical relevance to the question (same test as topics.py)."""
+    import topics
+
+    q = set(topics.tokenize(query))
+    docs = [topics.tokenize(p) for _n, p in passages]
+    idf = topics._idf(docs)
+    scored = []
+    query_has_numbers = bool(re.search(r"\d", query))
+    for (num, text), words in zip(passages, docs):
+        if not words:
+            continue
+        overlap = sum(idf.get(w, 1.0) for w in q & set(words))
+        score = overlap / (len(words) ** 0.5 + 1.0)
+        if query_has_numbers and re.search(r"\d", text):
+            score += 0.25
+        scored.append((num, text, round(score, 3)))
+    scored.sort(key=lambda x: x[2], reverse=True)
+    return scored
+
+
+async def research_bundle(query: str, count: int = 6,
+                          pages: int = BUNDLE_MAX_PAGES) -> str:
+    """Search, read the top distinct pages, and return one cited evidence dossier."""
+    query = (query or "").strip()
+    if not query:
+        return "Error: no research question given."
+    count = min(max(int(count or 6), 2), 10)
+    pages = min(max(int(pages or BUNDLE_MAX_PAGES), 1), BUNDLE_MAX_PAGES)
+    key = f"{normalize_key(query)}|{count}|{pages}"
+    cached = CACHES.get("research_bundle", key)
+    if cached is not None:
+        return cached
+
+    found = await web_search(query, count=count, deep=True)
+    if found.startswith("Error:") or found == "No results found.":
+        return found
+    results = _parse_search_results(found)
+    if not results:
+        return "No readable sources found for that question."
+
+    # Pick distinct domains first: five pages from one site is one source,
+    # not five pieces of evidence.
+    chosen = []
+    per_domain = {}
+    for r in results:
+        d = _domain(r["url"])
+        if per_domain.get(d, 0) >= 2:
+            continue
+        chosen.append(r)
+        per_domain[d] = per_domain.get(d, 0) + 1
+        if len(chosen) >= pages:
+            break
+
+    fetched = await asyncio.gather(
+        *(web_fetch(r["url"]) for r in chosen), return_exceptions=True)
+    sources = []
+    candidates = []
+    failed = []
+    for i, (r, page) in enumerate(zip(chosen, fetched), start=1):
+        title = r["title"] or r["url"]
+        if isinstance(page, Exception) or str(page).startswith("Error:"):
+            failed.append(r["url"])
+            body = r["text"]
+        else:
+            lines = str(page).splitlines()
+            # Drop only the reader's own header lines, not the first
+            # paragraph of the page.
+            if lines and lines[0].startswith("# "):
+                lines = lines[1:]
+            if lines and lines[0].strip().startswith("http"):
+                lines = lines[1:]
+            body = "\n".join(lines)
+            body = re.sub(r"^Description:.*\n", "", body)
+            body = body.split("## Links on this page", 1)[0]
+        sources.append((i, title, r["url"]))
+        for para in _passages(body)[:40]:
+            candidates.append((i, para))
+
+    ranked = _rank_passages(candidates, query) if candidates else []
+    # Two strongest passages per source, then ordered by relevance.
+    kept = []
+    counts = {}
+    for num, text, score in ranked:
+        if counts.get(num, 0) >= BUNDLE_PASSAGES_PER_PAGE:
+            continue
+        counts[num] = counts.get(num, 0) + 1
+        kept.append((num, text[:BUNDLE_PASSAGE_CHARS].rstrip(), score))
+
+    out = [f"# Evidence bundle: {query}", "", "Sources:"]
+    for num, title, url in sources:
+        out.append(f"[{num}] {title} - {url}")
+    out.append("")
+    out.append("Most relevant passages (each tagged with its source):")
+    total = 0
+    for num, text, _score in kept:
+        addition = f"[{num}] {text}\n"
+        if total + len(addition) > BUNDLE_TEXT_LIMIT:
+            break
+        out.append(addition)
+        total += len(addition)
+    if failed:
+        out.append(f"Note: {len(failed)} page(s) could not be opened; "
+                   "their search text is used above instead.")
+    out.append("")
+    out.append("Answer from these passages, name the source number for "
+               "specific claims, and say so if the sources disagree.")
+
+    result = "\n".join(out).strip()
+    CACHES.put("research_bundle", key, result)
+    return result
+
 
 def build_tool_list() -> list:
     """Assemble the full tool list, filling in the agent catalogue.

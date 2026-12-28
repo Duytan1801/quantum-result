@@ -254,3 +254,40 @@ def render_latex_png(latex: str, path: str) -> bool:
 def renderer_available() -> bool:
     """Is the proper KaTeX/MathJax renderer usable on this host?"""
     return _find_node() is not None and _modules is not None
+
+
+def renderer_status() -> dict:
+    """Inspect the renderer without downloading or installing anything.
+
+    `/health` calls this so the live host can say whether equations are
+    typeset with KaTeX/MathJax, with matplotlib's smaller mathtext, or not
+    at all - instead of failing silently and looking like a broken feature.
+    """
+    node = None
+    for candidate in NODE_CANDIDATES:
+        if candidate and os.path.exists(candidate) and os.access(candidate, os.X_OK):
+            node = candidate
+            break
+    modules = None
+    for base in (RENDER_DIR, HERE, os.path.dirname(HERE)):
+        path = os.path.join(base, "node_modules")
+        if os.path.isdir(os.path.join(path, "katex")):
+            modules = path
+            break
+    try:
+        import cairosvg  # noqa: F401
+
+        svg = True
+    except Exception:
+        svg = False
+    try:
+        import matplotlib  # noqa: F401
+
+        mathtext = True
+    except Exception:
+        mathtext = False
+    mode = ("katex+mathjax" if node and modules and svg
+            else "matplotlib mathtext" if mathtext
+            else "unicode only")
+    return {"mode": mode, "node": node or "", "modules": modules or "",
+            "cairosvg": svg, "mathtext": mathtext}

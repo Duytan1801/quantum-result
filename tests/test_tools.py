@@ -73,15 +73,30 @@ async def main():
     print("web_fetch - reading the page itself")
     print("=" * 70)
 
-    # No key is a sentence the model can repeat, not a traceback.
+    # No scraper key no longer means "cannot read URLs": the key-free
+    # reader takes over. Both HTTP calls are faked so this stays offline.
     real = _with_key()
+    real_jina = tools._jina_read
     tools.WEB_SCRAPER_API_KEY = ""
+    jina_calls = []
+
+    async def fake_jina(url):
+        jina_calls.append(url)
+        return {"title": "Jina Page", "url": url,
+                "text": "The answer lives in the second paragraph.",
+                "links": ["https://example.com/next"]}
+
+    tools._jina_read = fake_jina
     try:
         out = await tools.web_fetch("https://example.com/doc")
-        check("no key says so, plainly",
-              "key not configured" in out, True)
     finally:
-        _restore(real)
+        tools._jina_read = real_jina
+        _restore("wsc_test")
+    check("no scraper key falls back to the key-free page reader",
+          len(jina_calls), 1)
+    check_true("and the page text comes back", "The answer lives" in out)
+    check_true("with its title", "# Jina Page" in out)
+    check_true("and its links", "https://example.com/next" in out)
 
     # And no URL is the same kind of sentence.
     out = await tools.web_fetch("   ")
@@ -106,11 +121,18 @@ async def main():
 
     # A page nobody can read is an answer, not a crash.
     fake_empty = FakeScraper({"data": {"title": "x", "text": ""}})
+    real_jina = tools._jina_read
+
+    async def jina_fails(_url):
+        return {"error": "nothing readable came back from that URL"}
+
     tools._scraper_get = fake_empty
+    tools._jina_read = jina_fails
     try:
         out = await tools.web_fetch("https://example.com/paywalled")
     finally:
         tools._scraper_get = real_get
+        tools._jina_read = real_jina
     check_true("an unreadable page says why", "nothing readable" in out)
 
     # A long page is bounded: the model's context is not infinite, and the
@@ -143,10 +165,12 @@ async def main():
     fake_402 = FakeScraper({"error": "web scraper is out of credits - it says "
                                      "to top up at webscrapermcp.com/pricing"})
     tools._scraper_get = fake_402
+    tools._jina_read = jina_fails
     try:
         out = await tools.web_fetch("https://example.com/now")
     finally:
         tools._scraper_get = real_get
+        tools._jina_read = real_jina
     check_true("running out of credits is said out loud", "credits" in out)
 
     print()
@@ -189,6 +213,7 @@ async def main():
     names = [t["function"]["name"] for t in tools.build_tool_list()]
     check_true("web_fetch is offered to the model", "web_fetch" in names)
     check_true("web_links is offered to the model", "web_links" in names)
+    check_true("research_bundle is offered to the model", "research_bundle" in names)
 
     fake_dispatch = FakeScraper({"data": {"title": "Routed", "text": "body"}})
     tools._scraper_get = fake_dispatch
@@ -206,6 +231,81 @@ async def main():
     finally:
         tools._scraper_get = real_get
     check_true("and it routes the site map too", "Links from" in out)
+
+
+    print()
+    print("=" * 70)
+    print("research_bundle - one dossier instead of scattered sources")
+    print("=" * 70)
+
+    tools.CACHES.data.clear() if hasattr(tools.CACHES, "data") else None
+    real_search = tools.web_search
+    real_fetch = tools.web_fetch
+    real_jina = tools._jina_read
+    real_key = tools.WEB_SCRAPER_API_KEY
+    tools.WEB_SCRAPER_API_KEY = ""
+
+    async def fake_search(query, count=6, freshness="noLimit", deep=True):
+        return "\n\n".join([
+            "### Source One\nhttps://a.example.com/story\nShort snippet about Poisson arrivals.",
+            "### Source Two\nhttps://b.example.org/guide\nShort snippet about Poisson arrivals.",
+            "### Source Three\nhttps://a.example.com/other\nDuplicate domain snippet.",
+            "### Source Four\nhttps://c.example.net/paper\nShort snippet about Poisson arrivals.",
+        ])
+
+    async def fake_fetch(url):
+        return (
+            "# Page\n" + url + "\n\n"
+            + "The Poisson process models arrivals as a counting process with "
+              "independent increments and a constant rate lambda.\n\n"
+            + "An unrelated paragraph about the weather in HCMC this morning "
+              "and what people had for breakfast.\n\n"
+            + "## Links on this page\n- [Next](https://other.example/x)\n"
+        )
+
+    tools.web_search = fake_search
+    tools.web_fetch = fake_fetch
+    try:
+        bundle = await tools.research_bundle("how do poisson arrivals work", pages=3)
+    finally:
+        tools.web_search = real_search
+        tools.web_fetch = real_fetch
+        tools.WEB_SCRAPER_API_KEY = real_key
+    check_true("it lists numbered sources", "[1] Source One - https://a.example.com/story" in bundle)
+    check_true("it caps duplicate domains", bundle.count("a.example.com") <= 2)
+    check_true("it pulls the passage that answers the question",
+              "independent increments" in bundle)
+    check_true("and tags it with its source number",
+              any(line.startswith("[") and "independent increments" in line
+                  for line in bundle.splitlines()))
+    check_true("it drops the reader's link index",
+              "## Links on this page" not in bundle)
+    check_true("it says how to use the evidence",
+              "name the source number" in bundle)
+
+    # web_links without a scraper key: read the page and take its links.
+    tools.WEB_SCRAPER_API_KEY = ""
+    async def fake_fetch_links(url):
+        return "# Page\n\nHello.\n\n- [One](https://example.com/one)\n- [Off](https://other.org/two)\n"
+    tools.web_fetch = fake_fetch_links
+    try:
+        links = await tools.web_links("https://example.com/fresh-map", same_site=True)
+    finally:
+        tools.web_fetch = real_fetch
+        tools.WEB_SCRAPER_API_KEY = real_key
+    check_true("key-free web_links keeps same-site links",
+               "https://example.com/one" in links)
+    check_true("and drops off-site links", "https://other.org/two" not in links)
+
+    # Private/local URLs are refused before any network call.
+    tools._scraper_get = FakeScraper(PAGE)
+    tools.WEB_SCRAPER_API_KEY = "wsc_test"
+    try:
+        refused = await tools.web_fetch("http://127.0.0.1:8080/secret")
+    finally:
+        tools._scraper_get = real_get
+        _restore(real_key)
+    check_true("local addresses are refused", "Error:" in refused)
 
 
 asyncio.run(main())
