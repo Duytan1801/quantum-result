@@ -2981,6 +2981,16 @@ async def on_message(message):
     if message.author.bot:
         return
 
+    # experiments: single hook (delete this block and the experiments/ folder
+    # to remove or migrate the story game completely).
+    try:
+        from experiments import handle_experiment
+
+        if await handle_experiment(message, bot):
+            return
+    except Exception as exc:
+        print(f"experiments: hook error: {str(exc)[:120]}")
+
     channel_id = str(message.channel.id)
 
     # Remember that this person is in this channel. It is done for every
