@@ -58,6 +58,8 @@ from tools import (
     verify_claims,
     research_bundle,
     web_domain_rank,
+    tavily_extract,
+    tavily_search,
     web_fetch,
     web_keyword_suggestions,
     web_links,
@@ -76,6 +78,8 @@ STATUS_LABELS = {
     "code": "💻 Running code...",
     "wolfram_alpha": "🧮 Computing...",
     "web_search": "🔍 Searching the web...",
+    "tavily_search": "🔍 Searching the web...",
+    "tavily_extract": "📖 Reading the page...",
     "web_fetch": "📖 Reading the page...",
     "research_bundle": "📚 Gathering the sources...",
     "web_links": "🗺️ Mapping the site...",
@@ -433,6 +437,14 @@ async def _run_tool(name: str, args: dict, channel=None, user_id=None) -> str:
             args.get("count", 5),
             args.get("freshness", "noLimit"),
         )
+    if name == "tavily_search":
+        found = await tavily_search(args.get("query", ""),
+                                    args.get("count", 5),
+                                    args.get("depth", "basic"))
+        return format_search_results(found) if found else "No results found."
+    if name == "tavily_extract":
+        text = await tavily_extract(args.get("url", ""))
+        return text or "Error: nothing readable came back from that URL."
     if name == "web_fetch":
         return await web_fetch(args.get("url", ""))
     if name == "web_links":

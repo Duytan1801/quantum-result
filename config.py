@@ -140,6 +140,9 @@ WEB_SCRAPER_API_KEY = os.getenv("WEB_SCRAPER_API_KEY", "").strip()
 WEB_SCRAPER_API_URL = os.getenv(
     "WEB_SCRAPER_API_URL", "https://webscrapermcp.com/api").rstrip("/")
 LANGSEARCH_API_KEY = os.getenv("LANGSEARCH_API_KEY")
+# Tavily works keyless (X-Tavily-Access-Mode: keyless) with rate limits;
+# a free key adds 1,000 credits/month and higher limits.
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
 
 WOLFRAM_APP_ID = os.getenv("WOLFRAM_APP_ID")
 WOLFRAM_API_URL = "https://api.wolframalpha.com/v2/query"

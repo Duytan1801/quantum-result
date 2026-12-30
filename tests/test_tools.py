@@ -214,6 +214,8 @@ async def main():
     check_true("web_fetch is offered to the model", "web_fetch" in names)
     check_true("web_links is offered to the model", "web_links" in names)
     check_true("research_bundle is offered to the model", "research_bundle" in names)
+    check_true("tavily_search is offered", "tavily_search" in names)
+    check_true("tavily_extract is offered", "tavily_extract" in names)
     check_true("web_keyword_suggestions is offered", "web_keyword_suggestions" in names)
     check_true("web_domain_rank is offered", "web_domain_rank" in names)
 
@@ -332,6 +334,78 @@ async def main():
         tools._scraper_get = real_get
         _restore(real_key)
     check_true("local addresses are refused", "Error:" in refused)
+
+
+    print()
+    print("=" * 70)
+    print("Tavily keyless search + extract, with LangSearch fallback")
+    print("=" * 70)
+
+    real_headers = tools._tavily_headers
+    tools._tavily_headers = lambda: {"Content-Type": "application/json",
+                                     "X-Tavily-Access-Mode": "keyless"}
+
+    class FakeResp:
+        def __init__(self, status, payload):
+            self.status_code = status
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            pass
+
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/extract"):
+                return FakeResp(200, {"results": [
+                    {"url": json["urls"][0], "raw_content": "# Example Domains\n\nReserved for documentation."}]})
+            return FakeResp(200, {"results": [
+                {"url": "https://example.org/a", "title": "Result A",
+                 "content": "Vietnam 102.3 million in 2025", "score": 0.9}]})
+
+    real_client = tools.httpx.AsyncClient
+    tools.httpx.AsyncClient = FakeClient
+    tools.CACHES.data.clear() if hasattr(tools.CACHES, "data") else None
+    try:
+        res = await tools.tavily_search("vietnam population 2025", count=3)
+        formatted, engine = await tools.search_sources("vietnam population 2025")
+        extracted = await tools.tavily_extract("https://example.org/a")
+    finally:
+        tools.httpx.AsyncClient = real_client
+        tools._tavily_headers = real_headers
+    check("Tavily returns scored results", len(res), 1)
+    check("search_sources chooses Tavily when it works", engine, "tavily")
+    check_true("formatted result keeps URL and content",
+               "https://example.org/a" in formatted and "102.3 million" in formatted)
+    check_true("Tavily extract returns clean content", "Reserved for documentation" in extracted)
+
+    # Shared-IP 429 on keyless Tavily falls back to LangSearch.
+    class RateLimitedClient(FakeClient):
+        async def post(self, url, headers=None, json=None):
+            if url.endswith("/search"):
+                return FakeResp(429, {"error": "ip_rate_limit_exceeded"})
+            return await super().post(url, headers=headers, json=json)
+
+    real_search = tools.web_search
+    real_client = tools.httpx.AsyncClient
+    tools.httpx.AsyncClient = RateLimitedClient
+    tools.web_search = lambda q, count=5, freshness="noLimit", deep=True: asyncio.sleep(
+        0, result="### LangSearch result\nhttps://fallback.example/b\nFallback text")
+    try:
+        formatted2, engine2 = await tools.search_sources("fresh query", count=3)
+    finally:
+        tools.httpx.AsyncClient = real_client
+        tools.web_search = real_search
+    check("429 falls back to LangSearch", engine2, "langsearch")
+    check_true("and returns LangSearch results", "Fallback text" in formatted2)
 
 
 asyncio.run(main())

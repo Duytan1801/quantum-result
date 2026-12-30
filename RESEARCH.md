@@ -36,3 +36,25 @@ Verification: 234/234 in `tests/test_proactive.py`, 19/19 suites; live `/proacti
 2. **Structural addressee graph** (EMNLP 2024): track who replies to whom over the last 8 messages, not just the immediately preceding one, before deciding a message is for Lain.
 3. **Rolling-window re-learning with drift detection**: trigger `learn_end_gap` when recent gaps deviate from the stored one by >25%, rather than only every 20 min.
 4. **Offline replay benchmark** on the exported corpora in `datasets/` (Movie-Dialogs, Ubuntu Chat, Wikipedia Talk) to test TRP / end-gap rules on conversations this room has never had.
+
+## Search tooling benchmark (2026-12-30, from this host)
+
+| Tool / engine | Time | Result |
+|---|---|---|
+| `mrkrsl/web-search-mcp` (`get-web-search-summaries`) | 8.3 s | **0 results** (Bing/Brave/DDG blocked from datacenter IP) |
+| `mrkrsl/web-search-mcp` (`get-single-web-page-content`) | 0.24 s | clean text, works |
+| Direct DuckDuckGo HTML / Lite | 0.6 s | HTTP 202 bot challenge |
+| Direct Brave Search | 0.3 s | HTTP 429 |
+| Direct Bing (en-US) | 1.5 s | HTTP 200 but poisoned/unrelated results |
+| Public SearXNG JSON (`searx.be`, `search.inetol.net`) | 1.5–3.4 s | security-check HTML, no JSON |
+| Jina Search (`s.jina.ai`) | 1.0 s | HTTP 401 (now requires a key) |
+| **Tavily keyless `/search`** | **0.92 s** | **200 OK, exact scored results (102.3M GSO 2025)** |
+| **Tavily keyless `/extract`** | **0.38 s** | **200 OK, clean raw_content** |
+| LangSearch (keyed, already on Render) | ~2 s | 200 OK, deep page text |
+| webscrapermcp `web_fetch` (key now set) | ~0.5 s | 200 OK, clean Markdown + links + site map |
+
+Decision: Tavily keyless is the best primary search/extract layer, with an
+optional free `TAVILY_API_KEY` (1,000 credits/month) to remove the shared-IP
+keyless rate limit (intermittent 429). LangSearch is the automatic fallback
+and independent second index; webscrapermcp is the primary page reader with
+Jina Reader as keyless fallback. The vendored Playwright MCP was removed.
