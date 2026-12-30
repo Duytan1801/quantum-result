@@ -14,7 +14,7 @@ from . import store, story
 # Only this channel runs the story game. It is deliberately outside the
 # proactive chat-channel list so the detector never touches it.
 EXPERIMENT_CHANNEL_IDS = frozenset({"1587699017410682890"})
-COMMANDS = ("!start", "!end", "!story")
+COMMANDS = ("!start", "!end", "!story", "!model")
 
 _LOCKS: dict[str, asyncio.Lock] = {}
 
@@ -37,11 +37,41 @@ async def handle_experiment(message, bot) -> bool:
 
     async with _lock(cid):
         state = story.Story.from_dict(await store.load(cid))
+        model = await store.load_model(cid)
+
+        if content.startswith("!model"):
+            import models
+
+            arg = content[len("!model"):].strip()
+            if not arg or arg.lower() == "list":
+                ids = models.available()
+                lines = [f"`!model {i}` - {models.describe(m)}"
+                         for i, m in enumerate(ids, start=1)]
+                current = model or "default (Super VL)"
+                await send_long(
+                    message.channel,
+                    "Story model: " + current + "\n\n"
+                    + "\n".join(lines) + "\n\n"
+                    + "Pick one with `!model <number>`, or a slug like "
+                      "`!model super`.",
+                    render_math=False)
+                return True
+            chosen = models.resolve(arg)
+            if not chosen:
+                await send_long(message.channel,
+                                "no live model matches that - !model to see "
+                                "the list", render_math=False)
+                return True
+            await store.save_model(cid, chosen)
+            await send_long(message.channel,
+                            f"story model set to **{chosen}**",
+                            render_math=False)
+            return True
 
         if content.startswith("!start"):
             premise = content[len("!start"):].strip()
             async with typing_while(message.channel):
-                state = await story.start_story(premise)
+                state = await story.start_story(premise, model=model)
                 await store.save(cid, state.to_dict())
                 head = f"**{state.title}**\n\n" if state.title else ""
                 await send_long(message.channel, head + state.scenes[-1],
@@ -55,7 +85,7 @@ async def handle_experiment(message, bot) -> bool:
                                 render_math=False)
                 return True
             async with typing_while(message.channel):
-                rewritten = await story.rewrite_story(state)
+                rewritten = await story.rewrite_story(state, model=model)
                 state.active = False
                 await store.save(cid, state.to_dict())
                 if rewritten:
@@ -77,7 +107,9 @@ async def handle_experiment(message, bot) -> bool:
                 await send_long(
                     message.channel,
                     f"**{state.title or 'untitled'}** ({label}, "
-                    f"{len(state.choices)} choices)\n\n{state.scenes[-1][:600]}",
+                    f"{len(state.choices)} choices, "
+                    f"model: {model or 'default'})\n\n"
+                    f"{state.scenes[-1][:600]}",
                     render_math=False)
             return True
 
@@ -90,7 +122,7 @@ async def handle_experiment(message, bot) -> bool:
             return True
 
         async with typing_while(message.channel):
-            state = await story.continue_story(state, who, content)
+            state = await story.continue_story(state, who, content, model=model)
             await store.save(cid, state.to_dict())
             await send_long(message.channel, state.scenes[-1],
                             render_math=False)

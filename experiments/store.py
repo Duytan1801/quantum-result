@@ -10,6 +10,7 @@ import json
 import storage
 
 KEY = "state"
+MODEL_KEY = "model"
 
 
 def scope(channel_id: str) -> str:
@@ -34,3 +35,14 @@ async def save(channel_id: str, state: dict) -> None:
 
 async def clear(channel_id: str) -> None:
     await storage.db_delete_fact(scope(channel_id), KEY)
+
+
+async def load_model(channel_id: str) -> str:
+    try:
+        return str(await storage.db_get_fact(scope(channel_id), MODEL_KEY) or "")
+    except Exception:
+        return ""
+
+
+async def save_model(channel_id: str, model_id: str) -> None:
+    await storage.db_set_fact(scope(channel_id), MODEL_KEY, str(model_id or ""))

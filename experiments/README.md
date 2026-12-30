@@ -19,3 +19,10 @@ schema change, no effect on the main detector, chat-mode or memories.
 ## Remove or migrate
 Delete this folder and remove the single block marked
 `# experiments: single hook` in `main.py`. Nothing else imports it.
+
+## Choosing the model
+`!model` in `#experimenting` lists the live models with numbers, and
+`!model <number>` (or a slug like `!model super`) sets the story model for
+that channel. Stored under `experiment:story:<channel_id>` key `model`,
+independent of `#model`'s room setting. Defaults to `config.NVIDIA_MODEL`
+(Super VL) until chosen.

@@ -106,11 +106,12 @@ class Story:
 
 
 async def _ask(prompt: str, history: list[dict], max_tokens: int,
-               complete_fn=None) -> str:
+               complete_fn=None, model: str = "") -> str:
     if complete_fn is None:
+        chosen = model or config.NVIDIA_MODEL
         async def complete_fn(messages):
             return await complete(
-                config.nvidia_client, config.NVIDIA_MODEL, messages,
+                config.nvidia_client, chosen, messages,
                 thinking=False, max_tokens=max_tokens, temperature=0.85,
                 timeout=90)
     try:
@@ -129,11 +130,12 @@ def strip_title(scene: str) -> tuple[str, str]:
     return "", (scene or "").strip()
 
 
-async def start_story(premise: str = "", *, complete_fn=None) -> Story:
+async def start_story(premise: str = "", *, complete_fn=None,
+                      model: str = "") -> Story:
     premise_text = (f" about: {premise.strip()[:200]}" if premise.strip() else "")
     prompt = OPENING_PROMPT.format(premise=premise_text)
     scene = await _ask(prompt, [{"role": "user", "content": "Begin."}],
-                       420, complete_fn=complete_fn)
+                       420, complete_fn=complete_fn, model=model)
     if not scene:
         scene = ("Title: The Group Project That Ate Manhattan\n\n"
                  "The premise is fine. The bouncy castle is not. It has "
@@ -146,7 +148,7 @@ async def start_story(premise: str = "", *, complete_fn=None) -> Story:
 
 
 async def continue_story(story: Story, who: str, choice: str, *,
-                         complete_fn=None) -> Story:
+                         complete_fn=None, model: str = "") -> Story:
     choice = (choice or "").strip()[:600]
     story.choices.append({"who": who, "choice": choice})
     # Never put a raw Discord handle into the story: the speaker is just
@@ -156,7 +158,7 @@ async def continue_story(story: Story, who: str, choice: str, *,
                 f"Latest player chose: {choice}\n"
                 "Continue the story, treating that choice as canon."}]
     scene = await _ask(CONTINUATION_PROMPT, history, 420,
-                       complete_fn=complete_fn)
+                       complete_fn=complete_fn, model=model)
     if not scene:
         scene = (f"Okay, so {who} did that, and instead of everyone "
                  "freaking out, the DJ just drops a bassline for it. The "
@@ -165,7 +167,9 @@ async def continue_story(story: Story, who: str, choice: str, *,
     return story
 
 
-async def rewrite_story(story: Story, *, complete_fn=None) -> str:
+async def rewrite_story(story: Story, *, complete_fn=None,
+                        model: str = "") -> str:
     history = [{"role": "user", "content":
                 story.full_log()[-14000:] + "\n\nRewrite the whole story now."}]
-    return await _ask(REWRITE_PROMPT, history, 1600, complete_fn=complete_fn)
+    return await _ask(REWRITE_PROMPT, history, 1600,
+                      complete_fn=complete_fn, model=model)

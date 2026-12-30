@@ -149,11 +149,18 @@ def main():
     async def check_handler():
         memory = {}
         real_load, real_save = store.load, store.save
+        real_lm, real_sm = store.load_model, store.save_model
+        chosen = {}
         async def fake_load(cid):
             return memory.get(cid)
         async def fake_save(cid, state):
             memory[cid] = state
+        async def fake_lm(cid):
+            return chosen.get(cid, "")
+        async def fake_sm(cid, mid):
+            chosen[cid] = mid
         store.load, store.save = fake_load, fake_save
+        store.load_model, store.save_model = fake_lm, fake_sm
         real_start, real_continue, real_rewrite = (
             story.start_story, story.continue_story, story.rewrite_story)
 
@@ -208,8 +215,39 @@ def main():
                   await exp.handle_experiment(after, None), True)
             check("no response without an active story",
                   len(after.channel.sent), 0)
+
+            # Model picker: list, choose, and pass the choice to the story.
+            import models
+            real_avail, real_resolve = models.available, models.resolve
+            models.available = lambda: ["nvidia/nemotron-3.5-super-vl-120b-a12b",
+                                        "qwen/qwen4-35b-a3b"]
+            models.resolve = lambda s: "qwen/qwen4-35b-a3b"
+            seen_models = []
+
+            async def fstart2(premise="", model="", **kw):
+                seen_models.append(model)
+                return story.Story(active=True, title="Picked",
+                                   scenes=["Scene with chosen model."])
+            story.start_story = fstart2
+            try:
+                lst = FakeMessage(cid, "!model")
+                await exp.handle_experiment(lst, None)
+                check_true("!model lists numbered models",
+                           "`!model 1`" in lst.channel.sent[0])
+                pick = FakeMessage(cid, "!model 2")
+                await exp.handle_experiment(pick, None)
+                check_true("!model <n> confirms the choice",
+                           "qwen/qwen4-35b-a3b" in pick.channel.sent[0])
+                st2 = FakeMessage(cid, "!start again")
+                await exp.handle_experiment(st2, None)
+                check("chosen model passed to story generation",
+                      seen_models, ["qwen/qwen4-35b-a3b"])
+            finally:
+                models.available, models.resolve = real_avail, real_resolve
+
         finally:
             store.load, store.save = real_load, real_save
+            store.load_model, store.save_model = real_lm, real_sm
             story.start_story, story.continue_story = real_start, real_continue
             story.rewrite_story = real_rewrite
             experiments.typing_while = real_typing
