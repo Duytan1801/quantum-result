@@ -73,14 +73,14 @@ def main():
     print("story state and prompts")
     print("=" * 70)
     check_true("no-choice rule in opening prompt",
-               "NEVER offer a menu" in story.OPENING_PROMPT)
+               "NEVER list options, trades, menus, or choices" in story.OPENING_PROMPT)
     check_true("canon rule in continuation prompt",
                "Whatever they chose is CANON" in story.CONTINUATION_PROMPT)
     check_true("no helper voice / no handles in continuation",
                "no Discord handles" in story.CONTINUATION_PROMPT
                and "no assistant/helper voice" in story.CONTINUATION_PROMPT)
     check_true("rewrite keeps every choice",
-               "keep all of them" in story.REWRITE_PROMPT)
+               "keep ALL of them literally" in story.REWRITE_PROMPT)
 
     title, body = story.strip_title(
         "Title: The Glass Orchard\n\nThe trees here grow keys instead of fruit.")
@@ -94,9 +94,9 @@ def main():
     s.choices.append({"who": "jade_m8", "choice": "trade it to a cat"})
     log = s.full_log()
     check_true("log is chronological",
-               log.index("The trees grow keys.") < log.index("Damian chose: eat a key")
+               log.index("The trees grow keys.") < log.index("a player chose: eat a key")
                < log.index("unlocks your own memory")
-               < log.index("jade_m8 chose: trade it to a cat"))
+               < log.index("a player chose: trade it to a cat"))
     reloaded = story.Story.from_dict(s.to_dict())
     check("state roundtrip", reloaded.choices, s.choices)
 
@@ -111,9 +111,9 @@ def main():
         async def fake_complete(messages):
             seen.append(messages)
             system = messages[0]["content"]
-            if "starting a collaborative" in system:
+            if "opening a chaotic" in system:
                 return "Title: The Glass Orchard\n\nThe trees grow keys. One of them is yours."
-            if "Rewrite the whole" in system:
+            if "Rewrite the whole collaborative story" in system:
                 return "Title: The Glass Orchard (Final)\n\n" + (
                     "They ate a key and traded another to a cat, and the "
                     "orchard remembered everything.")
@@ -130,7 +130,7 @@ def main():
                                           complete_fn=fake_complete)
         check("choice recorded", cont.choices[-1]["who"], "Damian")
         check_true("continuation sees the exact choice",
-                   "Damian chose: eat a key" in seen[1][1]["content"])
+                   "a player chose: eat a key" in seen[1][1]["content"])
         check_true("continuation sees earlier scene",
                    "The trees grow keys" in seen[1][1]["content"])
 

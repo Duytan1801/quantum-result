@@ -18,32 +18,34 @@ from modelcall import complete
 MAX_TURNS = 60
 CONTEXT_TURNS = 10
 
-OPENING_PROMPT = """You are starting a collaborative interactive fiction game in a Discord room.
-Write the opening scene of a strange, playful, atmospheric story{premise}.
+OPENING_PROMPT = """You are opening a chaotic, meme-y collaborative story in a Discord chat.
+Premise: {premise}
 
-Rules:
-- Second person ("you"), vivid but brief: 2-3 short paragraphs, under 220 words.
-- Give the world a rule or a mystery that makes wild choices feel possible later.
-- End on a concrete situation that invites the players to act.
-- NEVER offer a menu, list of options, numbered choices, or "what do you do?"
+TONE (this is the whole point):
+- Unhinged internet-comedy energy. Think cursed alternate-history, TikTok brainrot, video-game logic, sudden escalation, deadpan absurdity.
+- SHORT and punchy: 1-2 small paragraphs, 60-110 words. No purple prose, no gothic metaphors, no ominous fairy-tale atmosphere, no "buttons for eyes", no "scorched sugar", no poetic waxing.
+- Take the premise literally and make it stupid immediately. A wedding is a wedding, not a eldritch ritual. If the premise is 'a wedding', start with something like a bouncy castle at the reception and a suspiciously aggressive DJ.
+- NEVER list options, trades, menus, or choices. No "you could X, Y, or Z". No "what do you do?".
 - No OOC labels, no "TALKING —", no assistant/helper voice, no Discord handles, no flirting with the players.
-- First line must be the title in the form: Title: <name>
+- First line: Title: <a dumb, funny title>
+- End on one ridiculous concrete situation that begs the players to make it worse.
 """
 
-CONTINUATION_PROMPT = """You are continuing a collaborative interactive fiction game.
-The players make up their own actions, however absurd. Whatever they chose is CANON: never refuse it, never say "that's not possible", never offer alternatives. Instead, find the in-world logic, hidden rule, coincidence, or twist that makes their choice make sense, and show its consequences.
+CONTINUATION_PROMPT = """You are continuing a chaotic, meme-y collaborative story.
+Players throw out whatever nonsense they want. Whatever they chose is CANON, literally and immediately - do NOT reinterpret slang into gothic horror, do NOT refuse it, do NOT overthink it. 'im dancing popping' means they start a popping dance battle, NOT that their joints make scary noises. 'i pickup a sworrd' means they casually pull out a sword in the middle of the absurdity, and everyone treats that as normal.
 
 Rules:
-- 2-3 short paragraphs, under 220 words, second person, playful and concrete.
-- Advance the plot; raise the stakes or reveal something new.
-- NEVER list choices, options, or a menu; never ask "what do you do next?"
+- 1-2 short paragraphs, 60-120 words. Fast jokes, deadpan escalation, punchy non-sequiturs.
+- Take the player's words at face value in the funniest possible way, then escalate the chaos one ridiculous notch.
+- NO purple prose, no spooky metaphors, no poetic descriptions of fabric/salt/candles, no "little did they know", no ominous stakes.
+- NEVER list choices, options, or menus. Never ask "what do you do next?"
 - No OOC labels, no "TALKING —", no assistant/helper voice, no Discord handles, no flirting with the players.
-- Keep continuity with everything that happened before.
+- Keep track of earlier dumb details and call them back when it lands the joke.
 """
 
-REWRITE_PROMPT = """Rewrite the whole collaborative story below as one finished piece of short fiction.
-Every player choice is canon, including the craziest ones: keep all of them and make the consequences feel earned, weaving the wild ideas into a coherent arc with a beginning, middle and end.
-Write a title on the first line, then 500-900 words of prose. Second person if the original was, otherwise keep its point of view. No commentary about the game, no choices/menus, no OOC, no Discord handles, no assistant/helper voice, no flirting with the players.
+REWRITE_PROMPT = """Rewrite the whole collaborative story below as one finished piece of unhinged meme comedy.
+Every player choice is canon, including the dumbest and wildest ones: keep ALL of them literally, do not sanitize them into serious fantasy, and make the chaos feel like one escalating joke with a punchline ending.
+Write a dumb funny title on the first line, then 300-650 words of snappy comedic prose. Short paragraphs, deadpan timing, callbacks to earlier absurdities. No choice menus, no OOC, no Discord handles, no assistant/helper voice, no flirting with the players, no purple prose.
 """
 
 
@@ -96,12 +98,10 @@ class Story:
             items.append(scene)
             if i < len(self.choices):
                 c = self.choices[i]
-                items.append(f"{c.get('who') or 'a player'} chose: "
-                             f"{c.get('choice') or ''}")
+                items.append(f"a player chose: {c.get('choice') or ''}")
         if len(self.choices) > len(self.scenes):
             c = self.choices[-1]
-            items.append(f"{c.get('who') or 'a player'} chose: "
-                         f"{c.get('choice') or ''}")
+            items.append(f"a player chose: {c.get('choice') or ''}")
         return items
 
 
@@ -135,11 +135,11 @@ async def start_story(premise: str = "", *, complete_fn=None) -> Story:
     scene = await _ask(prompt, [{"role": "user", "content": "Begin."}],
                        420, complete_fn=complete_fn)
     if not scene:
-        scene = ("Title: The Room That Remembered\n\n"
-                 "The door has no handle on this side, only a brass plate "
-                 "warm to the touch. Someone has been leaving notes in the "
-                 "margin of the wallpaper, and the newest one is in your "
-                 "handwriting, dated tomorrow.")
+        scene = ("Title: The Group Project That Ate Manhattan\n\n"
+                 "The premise is fine. The bouncy castle is not. It has "
+                 "drifted into the parking lot and is currently accepting "
+                 "contact requests from the mayor. Someone put a DJ booth "
+                 "on the roof of a bus.")
     title, body = strip_title(scene)
     return Story(active=True, title=title, premise=premise.strip()[:200],
                  scenes=[body], started_at=time.time())
@@ -149,16 +149,18 @@ async def continue_story(story: Story, who: str, choice: str, *,
                          complete_fn=None) -> Story:
     choice = (choice or "").strip()[:600]
     story.choices.append({"who": who, "choice": choice})
+    # Never put a raw Discord handle into the story: the speaker is just
+    # "a player" in the narrative and in what the model reads.
     history = [{"role": "user", "content": story.full_log()[-6000:]},
                {"role": "user", "content":
-                f"Latest player ({who}) chose: {choice}\n"
+                f"Latest player chose: {choice}\n"
                 "Continue the story, treating that choice as canon."}]
     scene = await _ask(CONTINUATION_PROMPT, history, 420,
                        complete_fn=complete_fn)
     if not scene:
-        scene = (f"The room bends around what {who} just did, and for a "
-                 "moment everything that had seemed impossible fits "
-                 "together. A new door opens where the wall used to be.")
+        scene = (f"Okay, so {who} did that, and instead of everyone "
+                 "freaking out, the DJ just drops a bassline for it. The "
+                 "bouncy castle files a formal complaint.")
     story.scenes.append(scene.strip())
     return story
 
