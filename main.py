@@ -2912,7 +2912,8 @@ async def _factcheck_release(channel_id: str, channel):
             return
 
 
-async def _factcheck_turn(channel_id: str, channel, content: str):
+async def _factcheck_turn(channel_id: str, channel, content: str,
+                           author_id: str = ""):
     """One contextual, reason-producing decision on every human turn."""
     import cadence
     import factcheck
@@ -2940,7 +2941,12 @@ async def _factcheck_turn(channel_id: str, channel, content: str):
         speed = cadence.chat_speed(human, now=now,
                                    window=cadence.ACTIVE_WINDOW)
         ok, benefit, threshold = factcheck.worth_acting(
-            judgement, typing=len(typing_authors(channel_id)),
+            # The sender of the very message being judged is done typing
+            # it - a stale typing event from that same composition must not
+            # make us defer the correction we're evaluating.
+            judgement,
+            typing=len([a for a in typing_authors(channel_id)
+                        if str(a) != str(author_id)]),
             chat_rate=speed.get("rate", 0.0),
             active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE,
             last_bot=st.last_bot, now=now)
@@ -3141,7 +3147,8 @@ async def on_message(message):
     if (chat_on and not is_dm and not is_detached(channel_id)
             and not wants_bot and not mentioned):
         asyncio.create_task(
-            _factcheck_turn(channel_id, message.channel, message.content))
+            _factcheck_turn(channel_id, message.channel, message.content,
+                            str(getattr(message.author, "id", ""))))
     elif wants_bot:
         # A direct request takes priority over any queued correction.
         if channel_id in FACTCHECK:
