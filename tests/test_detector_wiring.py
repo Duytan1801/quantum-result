@@ -11,6 +11,7 @@ import asyncio
 import builtins
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -167,6 +168,106 @@ def main_test():
     check_true("deferred branch was taken", "deferred" in log2)
     check("deferred verdicts persist the decision log", saved,
           ["wiring-test-2"])
+
+    # ---- end to end: false premise -> grounded correction actually posted
+    # The live room test case: "gdp của việt nam luôn giảm". The judge
+    # (faked) sees a u4/i4 checkable claim; verification (faked) grounds it
+    # in a source; the floor is open; the room gets exactly one soft,
+    # source-attributed line, and the bot marks itself as having spoken.
+    sent = []
+    noted = []
+    saved2 = []
+    t_now = time.time()
+
+    async def fake_recent_old(_channel, limit=16):
+        return [("Damian", "gdp của việt nam luôn giảm", t_now - 90)]
+
+    async def fake_judge_claim(_lines):
+        return factcheck.parse_judgement(
+            "correct_fact | they asserted a checkable economic claim | "
+            "vietnam gdp trend | Vietnam GDP grew about 7 percent a year "
+            "since 2010 | 4 | 4 | yes")
+
+    async def fake_verify(claim):
+        claim.source_url = "https://example.com/wb-gdp"
+        claim.source_title = "World Bank GDP (current US$)"
+        return True
+
+    async def fake_no_repair(_claim, _recent):
+        return False
+
+    async def fake_send_long(_channel, text, **kwargs):
+        sent.append((text, kwargs))
+
+    real_extra = {
+        "verify": factcheck.verify,
+        "repair": factcheck.human_self_repaired,
+    }
+    import proactive as proactive_mod
+    real_note_bot = proactive_mod.note_bot
+    real_language = proactive_mod.current_language
+    real_save = proactive_mod.save_state
+    real_send_long = main.send_long
+
+    async def run2():
+        main._recent_messages_timed = fake_recent_old
+        factcheck.judge_turn = fake_judge_claim
+        factcheck.verify = fake_verify
+        factcheck.human_self_repaired = fake_no_repair
+        main.typing_authors = lambda _cid: []
+        proactive_mod.is_silenced = lambda _cid, _now=None: False
+        proactive_mod.note_bot = lambda _cid, *a, **kw: noted.append(_cid)
+        proactive_mod.current_language = lambda _cid: "vi"
+        st = proactive_mod.state_for("wiring-e2e")
+        st.decision_log = ""
+        st.last_human = t_now - 90
+        st.last_bot = 0.0
+        proactive_mod.state_for = lambda cid: st
+
+        async def fake_save2(cid):
+            saved2.append(cid)
+
+        proactive_mod.save_state = fake_save2
+        cadence.chat_speed = lambda *a, **kw: {"rate": 0.0}
+        main.send_long = fake_send_long
+        chan = object()
+        try:
+            await main._factcheck_turn(
+                "wiring-e2e", chan, "gdp của việt nam luôn giảm")
+            # _factcheck_turn queues the claim and spawns the release poll;
+            # it sleeps 5s before polling, so give it one full cycle.
+            await asyncio.sleep(6)
+        finally:
+            main._recent_messages_timed = real["recent"]
+            factcheck.judge_turn = real["judge"]
+            factcheck.verify = real_extra["verify"]
+            factcheck.human_self_repaired = real_extra["repair"]
+            main.typing_authors = real["typing"]
+            proactive_mod.is_silenced = real["silenced"]
+            proactive_mod.note_bot = real_note_bot
+            proactive_mod.current_language = real_language
+            proactive_mod.save_state = real_save
+            proactive_mod.state_for = real["state_for"]
+            cadence.chat_speed = real["chat_speed"]
+            main.send_long = real_send_long
+            getattr(main, "FACTCHECK_BUSY", set()).discard("wiring-e2e")
+        return st.decision_log
+
+    log3 = asyncio.run(run2())
+    check_true("grounded claim was queued", "queued" in log3)
+    check_true("one correction was sent", len(sent) == 1)
+    if sent:
+        line = sent[0][0]
+        check_true("correction carries the source title",
+                   "World Bank GDP" in line)
+        check_true("correction is soft, not blaming",
+                   "nhỏ mình vừa check" in line)
+        check_true("correction fixes the premise not the person",
+                   "damian" not in line.lower())
+    check_true("bot marked itself as having spoken",
+               noted == ["wiring-e2e"])
+    check_true("decision log persisted", "queued" in saved2 and True
+               or "wiring-e2e" in saved2)
 
 
 main_test()
