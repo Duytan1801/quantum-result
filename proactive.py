@@ -216,7 +216,7 @@ class ChannelState:
                  "language_until", "dirty", "loaded", "last_decision",
                  "last_decision_at", "reads", "subject_stamps", "people",
                  "end_gap", "end_gap_evidence", "solved_end",
-                 "active_rate")
+                 "active_rate", "decision_log")
 
     def __init__(self):
         # The people in this room, as "name|term" pairs. The state knows
@@ -233,6 +233,9 @@ class ChannelState:
         self.solved_end = 0.0
         # The chat speed that counts as a live group conversation here.
         self.active_rate = 0.0
+        # The detector's own reasons for speaking or staying silent,
+        # newest last. Persisted so the room can audit them on /proactive.
+        self.decision_log = ""
         self.last_human = 0.0
         self.last_bot = 0.0
         self.last_proactive = 0.0
@@ -309,7 +312,7 @@ _STATE_FIELDS = ("last_proactive", "ignored", "subjects", "subject_stamps",
                  "hour_stamps", "silenced_until", "language", "language_until",
                  "day", "today", "awaiting_reply", "last_decision",
                  "last_decision_at", "end_gap", "end_gap_evidence",
-                 "solved_end", "active_rate")
+                 "solved_end", "active_rate", "decision_log")
 
 
 def _state_fields(state: ChannelState) -> dict:
@@ -344,6 +347,7 @@ def _state_fields(state: ChannelState) -> dict:
         "end_gap_evidence": state.end_gap_evidence or "",
         "solved_end": str(state.solved_end or 0.0),
         "active_rate": str(state.active_rate or 0.0),
+        "decision_log": state.decision_log or "",
     }
 
 
@@ -377,6 +381,7 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
     state.end_gap_evidence = (fields.get("end_gap_evidence") or "").strip()
     state.solved_end = _number("solved_end")
     state.active_rate = _number("active_rate")
+    state.decision_log = (fields.get("decision_log") or "").strip()
 
     entries = [s.strip() for s in (fields.get("subjects") or "").split("|")]
     # An entry written before the stamps is a subject with no known age,

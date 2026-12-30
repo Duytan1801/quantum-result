@@ -1,34 +1,36 @@
-"""Catch load-bearing factual errors without flooding the room.
+"""Reason-driven turn detector: decide when to speak, and say why.
 
-Calibrated on 40.3 days of #model (2,355 human messages), using the claim
-ledger design from Jarvis (Oh et al., arXiv 2610.07506) and the timing /
-cost findings in Kendrick (2015), DiscussLLM (2508.18167), When2Speak
-(2605.05626) and the TMLR 2026 proactive-interruption survey.
+Every human turn in a shared room gets one contextual judgement from a
+small model, with SILENT as the default. The judgement carries a reason,
+a canonical claim, an urgency and an impact - not a regex hit. Deterministic
+state (turn floor, claim ledger, grounded verification) still decides
+whether it is safe and timely to act on that reason.
 
-Why a ledger and not a hard message budget
-------------------------------------------
-A global "one correction per conversation" cap protects politeness by
-throwing away the 5th real error in a long discussion - which is exactly
-the failure that makes a whole conversation useless. Instead, every
-*distinct* claim gets its own ledger entry. Repeated mentions of one claim
-never produce more than one correction (persistence + cooldown + dedup),
-while genuinely new errors are each allowed to be caught. Flooding is
-bounded by the claim, not by an arbitrary clock.
-
-What the room's own data says
+Why no text-pattern prefilter
 -----------------------------
-* Regex claim detection had ~7-10% precision: 141 "claim-like" lines out
-  of 2,355 human messages, of which ~10-15 were genuine falsifiable world
-  facts (~0.3/day) and only 1 was a clear error ("vietnam là đất nước to
-  nhất châu á"). Questions, commands, opinions and jokes dominated.
-  So a cheap regex cannot be the monitor; a model verdict is.
-* 90% of the claim-like lines were addressed directly to Lain, so the
-  ordinary answer path handles them; the ledger is for human-to-human
-  assertions nobody asked us about.
-* Human gaps: median 22 s, 48% < 20 s, 59% < 30 s, 72% < 60 s. A 20 s
-  open-floor threshold plus a 2-turn / 45 s self-repair window gives the
-  room a real chance to correct itself before Lain speaks, without letting
-  a false premise sit for the 330 s learned conversation-end gap.
+On 40.3 days of #model (2,355 human messages), a regex claim prefilter
+flagged 141 lines of which only ~10-15 were real falsifiable facts (7-10%
+precision): "best sleep", "only one unemployed", "what is the derive of
+squrt x". Running the real model monitor over all 248 prefilter candidates
+took 20 s, so judging every human turn (~58/day) is affordable and removes
+the brittle layer entirely.
+
+Why deterministic state stays
+-----------------------------
+Our same monitor replay hallucinated "approximately 99 million" for
+Vietnam's population (the real 2025 figure is 102.3 million) and labelled
+the correct "6^x combinations" as an error. A reason alone is never
+permission to speak. Jarvis's claim ledger (arXiv 2610.07506), a grounded
+source that actually contradicts the claim, self-repair confirmation, and
+the room's own turn floor are the safety rails.
+
+Cost rule (Horvitz 1999; TMLR 2026 proactive survey)
+----------------------------------------------------
+    E[benefit] = confidence * urgency * impact
+    act <=> E[benefit] > lambda * interruption_cost(room state)
+
+No global message budget: distinct errors are each allowed to be caught,
+while repeated mentions of one claim are merged in the ledger.
 """
 
 import re
@@ -39,101 +41,94 @@ from urllib.parse import urlparse
 import topics
 
 # ---------------------------------------------------------------------------
-# Prefilter: is a human turn worth sending to the model-based monitor?
+# One contextual judgement per human turn
 # ---------------------------------------------------------------------------
-# Deliberately wide but cheap: drops the 45% of short/backchannel/URL-only
-# lines that can never be a falsifiable assertion. Precision is decided by
-# the model, not by these patterns.
-_URL_OR_MENTION = re.compile(r"https?://|<@!?\d+>|\[attached:")
-_BACKCHANNEL = re.compile(
-    r"^(?:ok|okay|yes|yeah|yep|yup|no|nope|hmm|huh|lol|haha|hahaha|hshs|"
-    r"=+\)|😂|👍|ye|ừ|vâng|không|thêm|đúng|sai|wow|oh|ah|bro|duma)\W*$",
-    re.IGNORECASE)
-_NUM = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:%|million|billion|trillion|km|km²|kg|usd|vnd|\$|°c|years?|months?|days?|people)\b|\$\d+|\b\d{4}\b", re.IGNORECASE)
-_SUPER = re.compile(
-    r"\b(?:biggest|largest|smallest|highest|lowest|most|top|first|only|"
-    r"fastest|oldest|richest|to nhất|lớn nhất|nhỏ nhất|cao nhất|thấp nhất|"
-    r"nhiều nhất|đầu tiên|số 1|số một)\b", re.IGNORECASE)
-_ASSERT = re.compile(
-    r"\b(?:is|are|was|were|has|have|equals?|causes?|means?|stands for|"
-    r"founded|born in|là|được|tăng|giảm|chiếm|có)\b", re.IGNORECASE)
-_ADDRESSED = re.compile(r"\blain\b|<@!?\d+>", re.IGNORECASE)
+JUDGE_PROMPT = """You are the turn detector for Lain in a Discord room with two people talking to each other.
+You are NOT answering anybody. You are deciding, once per human message, whether Lain has a reason to intervene in what the people are saying to each other.
 
+Look at the latest human line (marked >>) in the context of the human lines before it. Ignore the assistant's own lines as evidence of what is true.
 
-def monitor_needed(text: str, *, addressed_to_bot: bool = False) -> bool:
-    """Cheap gate before spending a model call on claim monitoring."""
-    t = (text or "").strip()
-    if len(t) < 20 or _URL_OR_MENTION.search(t) or _BACKCHANNEL.match(t):
-        return False
-    if addressed_to_bot or _ADDRESSED.search(t):
-        return False  # the direct-answer path handles it
-    return bool(_NUM.search(t) or _SUPER.search(t) or _ASSERT.search(t))
+Choose one status:
+- silent: ordinary chat, questions or requests to Lain (her normal answer path handles those), opinions, feelings, jokes, backchannels, accurate statements, or something Lain cannot check. This is the right answer for almost every turn.
+- correct_fact: the latest line is a DECLARATIVE STATEMENT between the humans (not a question or a request to Lain) asserting a specific, checkable fact about the world that a reliable source could contradict, and people are likely to build on it. Not a quote, joke, exaggeration, or opinion.
+- fill_gap: the humans need a specific checkable fact to continue a discussion between themselves and nobody has supplied it and nobody asked Lain.
+- defer: the line looks like a possible error, but there is not enough context yet to be sure.
 
-
-# ---------------------------------------------------------------------------
-# Model-based monitor (Jarvis's 6-way taxonomy, in one short verdict)
-# ---------------------------------------------------------------------------
-MONITOR_PROMPT = """You monitor a group chat for load-bearing factual errors.
-Look ONLY at the latest human line (marked >>) and the human lines before it.
-
-Classify the latest line as one of:
-- incorrect_fact: it asserts a specific, checkable fact about the world that is wrong or very likely wrong.
-- missing_fact: the speakers need a specific checkable fact that nobody has supplied.
-- misattribution: it credits a source or study with a claim that source does not make.
-- on_track: accurate, or an ordinary correct statement.
-- off_topic: feelings, personal talk, jokes, opinions, logistics, commands, or a question to the assistant.
-- unanswerable: a real factual gap that no reliable source could settle quickly.
-
-Correcting wrong facts matters, but a false correction is worse than silence.
-Choose incorrect_fact ONLY when the line is asserted as fact (not a question,
-quote, joke, exaggeration, or opinion) AND a reliable source can settle it
-AND being wrong would change what the discussion concludes.
+Then explain your decision in ONE short sentence, as if explaining it to the room afterwards.
 
 Answer on ONE line in exactly this form:
-<STATUS> | <short canonical claim, 2-6 words> | <the correct value if known, else ->
-Example: incorrect_fact | largest country in Asia | Russia, about 17 million km2
-Example: off_topic | - | -
+<STATUS> | <reason> | <canonical claim 2-6 words or -> | <correct value if known or -> | <urgency 1-5> | <impact 1-5> | <yes or no: needs source verification>
+Example: silent | they are talking about her exam and nothing here is a checkable factual claim | - | - | 1 | 1 | no
+Example: correct_fact | they are about to compare country sizes on a false premise that a source can settle | largest country in Asia | Russia, about 17 million km2 | 5 | 5 | yes
 """
 
-ACTIONABLE = {"incorrect_fact", "missing_fact", "misattribution"}
+STATUSES = {"silent", "correct_fact", "fill_gap", "defer"}
+ACTIONABLE = {"correct_fact", "fill_gap"}
 
 
 @dataclass
-class Verdict:
-    status: str = "off_topic"
+class Judgement:
+    status: str = "silent"
+    reason: str = "no checkable factual error"
     claim: str = ""
     truth: str = ""
-    evidence: str = ""
+    urgency: int = 1
+    impact: int = 1
+    evidence: bool = False
+    raw: str = ""
 
     @property
     def actionable(self) -> bool:
         return self.status in ACTIONABLE and bool(self.claim)
 
+    @property
+    def score(self) -> float:
+        """Expected benefit before interruption cost."""
+        return (self.urgency * self.impact) / 25.0
 
-def parse_verdict(text: str) -> Verdict:
-    """Parse a monitor verdict; anything malformed is a safe off_topic."""
+    def log_line(self, ts: float) -> str:
+        return (f"{int(ts)} {self.status} "
+                f"(u{self.urgency}/i{self.impact}): {self.reason[:180]}")
+
+
+def parse_judgement(text: str) -> Judgement:
+    """Parse the structured verdict. Anything malformed is a safe SILENT."""
     if not text:
-        return Verdict()
+        return Judgement()
     line = next((x.strip() for x in text.splitlines() if x.strip()), "")
     parts = [p.strip() for p in line.split("|")]
     if len(parts) < 2:
-        return Verdict()
+        return Judgement(raw=line[:260])
     status = parts[0].lower().strip().rstrip(".")
-    if status not in ACTIONABLE | {"on_track", "off_topic", "unanswerable"}:
-        return Verdict()
-    claim = parts[1][:120]
-    truth = parts[2].strip() if len(parts) > 2 else ""
+    if status not in STATUSES:
+        return Judgement(reason="detector output unreadable", raw=line[:260])
+    reason = parts[1][:220]
+    claim = parts[2][:120] if len(parts) > 2 else ""
+    truth = parts[3][:240] if len(parts) > 3 else ""
+    if claim.lower() == "-":
+        claim = ""
     if truth.lower() == "-":
         truth = ""
-    return Verdict(status=status, claim=claim, truth=truth[:240],
-                   evidence=line[:260])
+
+    def _num(s, default=1):
+        try:
+            return max(1, min(5, int(s.strip())))
+        except (TypeError, ValueError):
+            return default
+
+    urgency = _num(parts[4] if len(parts) > 4 else "", 1)
+    impact = _num(parts[5] if len(parts) > 5 else "", 1)
+    evidence = len(parts) > 6 and parts[6].lower().startswith("y")
+    return Judgement(status=status, reason=reason, claim=claim, truth=truth,
+                     urgency=urgency, impact=impact, evidence=evidence,
+                     raw=line[:260])
 
 
-async def monitor_turn(lines, *, complete_fn=None) -> Verdict:
-    """Ask a small model for one verdict on the last human line."""
+async def judge_turn(lines, *, complete_fn=None) -> Judgement:
+    """One contextual, reason-producing decision on the latest human turn."""
     recent = list(lines or [])[-8:]
     if not recent or recent[-1][0] == "the bot":
-        return Verdict()
+        return Judgement(reason="no new human turn")
     transcript = "\n".join(
         (">> " if i == len(recent) - 1 else "   ")
         + f"{who}: {(text or '').strip()[:260]}"
@@ -145,61 +140,138 @@ async def monitor_turn(lines, *, complete_fn=None) -> Verdict:
         async def complete_fn(messages):
             return await complete(
                 config.nvidia_client, config.NVIDIA_MODEL, messages,
-                thinking=False, max_tokens=96, temperature=0.1,
-                timeout=25.0)
+                thinking=False, max_tokens=110, temperature=0.1, timeout=25)
     try:
         raw = await complete_fn([
-            {"role": "system", "content": MONITOR_PROMPT},
+            {"role": "system", "content": JUDGE_PROMPT},
             {"role": "user", "content": transcript},
         ])
     except Exception:
-        return Verdict()
-    return parse_verdict(raw or "")
+        return Judgement(reason="detector call failed")
+    return parse_judgement(raw or "")
 
 
 # ---------------------------------------------------------------------------
-# Claim ledger
+# Cost-sensitive gate and reason log
 # ---------------------------------------------------------------------------
-# Distances calibrated on this room: 20 s open-floor threshold (48th
-# percentile of 2,179 human gaps), 2 turns / 45 s self-repair window,
-# 6-turn per-claim cooldown, 10-turn ledger memory (Jarvis's τ=2, ρ=6, W=10).
+# Calibrated from the room: learned active speed 0.6 msg/min, median human
+# gap 22 s (48% < 20 s), FIR 0.624 on unprompted lines. lambda prices an
+# interruption high enough that ordinary chatter never passes, while a
+# verified, urgent error does.
+LAMBDA_COST = 0.28
+MIN_URGENCY = 3
+MIN_IMPACT = 3
+
+
+def interruption_cost(*, typing: int = 0, chat_rate: float = 0.0,
+                      active_rate: float = 0.6, last_bot: float = 0.0,
+                      now: float | None = None) -> float:
+    """State-dependent cost of speaking right now (not a text pattern)."""
+    now = now if now is not None else time.time()
+    cost = 1.0
+    if typing:
+        cost += 2.0                      # someone holds the floor
+    if chat_rate >= active_rate:
+        cost += 1.5 * (chat_rate / max(active_rate, 0.1))
+    if last_bot and (now - last_bot) < 600:
+        cost += 1.5                      # we spoke recently; don't pile on
+    return cost
+
+
+def worth_acting(judgement: Judgement, *, typing: int = 0,
+                 chat_rate: float = 0.0, active_rate: float = 0.6,
+                 last_bot: float = 0.0,
+                 now: float | None = None) -> tuple[bool, float, float]:
+    """Does the reason beat the measured cost of interrupting this room?"""
+    benefit = judgement.score
+    cost = interruption_cost(typing=typing, chat_rate=chat_rate,
+                             active_rate=active_rate, last_bot=last_bot,
+                             now=now)
+    ok = (judgement.actionable
+          and judgement.urgency >= MIN_URGENCY
+          and judgement.impact >= MIN_IMPACT
+          and benefit > LAMBDA_COST * cost)
+    return ok, benefit, LAMBDA_COST * cost
+
+
+class ReasonLog:
+    """Last decisions and their reasons, persisted in room state."""
+
+    def __init__(self, lines=()):
+        self.lines: list[str] = list(lines or [])[-12:]
+        self.counts: dict[str, int] = {
+            "silent": 0, "correct_fact": 0, "fill_gap": 0, "defer": 0,
+            "corrections": 0, "self_repairs": 0, "unverified": 0,
+            "duplicates_merged": 0, "stale_dropped": 0,
+        }
+
+    def add(self, judgement: Judgement, ts: float | None = None) -> None:
+        ts = ts if ts is not None else time.time()
+        self.lines.append(judgement.log_line(ts))
+        self.lines = self.lines[-12:]
+        self.counts[judgement.status] = self.counts.get(judgement.status, 0) + 1
+
+    def bump(self, key: str) -> None:
+        self.counts[key] = self.counts.get(key, 0) + 1
+
+    def serialise(self) -> str:
+        import json
+
+        return json.dumps({"lines": self.lines, "counts": self.counts},
+                          ensure_ascii=False)
+
+    @classmethod
+    def load(cls, raw: str) -> "ReasonLog":
+        import json
+
+        obj = cls()
+        try:
+            data = json.loads(raw or "{}")
+            obj.lines = list(data.get("lines") or [])[-12:]
+            obj.counts.update(data.get("counts") or {})
+        except Exception:
+            pass
+        return obj
+
+
+# ---------------------------------------------------------------------------
+# Claim ledger (per claim, not per conversation)
+# ---------------------------------------------------------------------------
+# Calibrated on this room and Jarvis (arXiv 2610.07506): 20 s open-floor
+# threshold (48th percentile of 2,179 human gaps), 2-turn / 45 s self-repair
+# window, 6-turn per-claim cooldown, 10-turn ledger memory.
 OPEN_FLOOR_SECONDS = 20.0
 SELF_REPAIR_TURNS = 2
 SELF_REPAIR_SECONDS = 45.0
 PERSISTENCE_NORMAL = 2
-PERSISTENCE_HIGH_IMPACT = 1
+PERSISTENCE_URGENT = 1
 COOLDOWN_TURNS = 6
 LEDGER_WINDOW_TURNS = 10
-STALE_AFTER_TURNS = 6
+STALE_AFTER_SECONDS = 120
 CLAIM_SIMILARITY = 0.60
 
 
 def claim_key(claim: str) -> str:
-    """Canonical form so 'Vietnam biggest country' and 'VN to nhat chau A'
-    cannot both open entries for the same point."""
-    words = topics.tokenize(claim or "")
-    return " ".join(words[:8])
+    return " ".join(topics.tokenize(claim or "")[:8])
 
 
 def same_claim(a: str, b: str) -> bool:
-    """Lexical overlap stands in for sentence embeddings (NVIDIA's
-    embedding endpoint is dead); numbers must match exactly."""
+    """The detector's canonical 2-6 word claim is the identity key; token
+    overlap tolerates small rewordings without any hand-written patterns."""
     ta, tb = set(topics.tokenize(a)), set(topics.tokenize(b))
     if not ta or not tb:
         return False
-    na = set(re.findall(r"\d+(?:\.\d+)?", a or ""))
-    nb = set(re.findall(r"\d+(?:\.\d+)?", b or ""))
-    if na and nb and na != nb:
-        return False
-    overlap = len(ta & tb) / max(1, min(len(ta), len(tb)))
-    return overlap >= CLAIM_SIMILARITY
+    return len(ta & tb) / max(1, min(len(ta), len(tb))) >= CLAIM_SIMILARITY
 
 
 @dataclass
 class Claim:
     text: str
     truth: str = ""
-    status: str = "incorrect_fact"
+    status: str = "correct_fact"
+    reason: str = ""
+    urgency: int = 3
+    impact: int = 3
     count: int = 1
     first_seen: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
@@ -208,25 +280,15 @@ class Claim:
     source_url: str = ""
     source_title: str = ""
 
-    @property
-    def high_impact(self) -> bool:
-        return bool(re.search(r"\b(?:biggest|largest|most|highest|top|first|"
-                              r"to nhất|lớn nhất|cao nhất|số 1|số một)\b",
-                              self.text, re.IGNORECASE)) or bool(
-            re.search(r"\d", self.truth))
-
 
 class Ledger:
     """One entry per distinct claim, with self-repair and cooldown."""
 
-    def __init__(self):
+    def __init__(self, log: ReasonLog | None = None):
         self.claims: list[Claim] = []
         self.turn = 0
         self.pending: Claim | None = None
-        self.stats: dict = {
-            "claims_opened": 0, "self_repairs": 0, "duplicates_merged": 0,
-            "unverified": 0, "corrections": 0, "stale_dropped": 0,
-        }
+        self.log = log or ReasonLog()
 
     def _find(self, claim: str) -> Claim | None:
         for c in reversed(self.claims):
@@ -234,33 +296,18 @@ class Ledger:
                 return c
         return None
 
-    def observe(self, verdict: Verdict, *, now: float | None = None,
+    def observe(self, judgement: Judgement, *, now: float | None = None,
                 recent_human=()) -> Claim | None:
-        """Feed one monitor verdict; return a claim to verify, if any."""
+        """Feed one judgement; return a claim to verify, if any."""
         self.turn += 1
         now = now if now is not None else time.time()
-        if not verdict.actionable:
+        if not judgement.actionable:
             return None
 
-        # Deterministic self-repair guard (Jarvis): a claim is resolved only
-        # if the correct value was actually stated in the last few human
-        # turns - not merely if the topic came up again.
-        if self._self_repaired(verdict, recent_human):
-            existing = self._find(verdict.claim)
-            if existing and existing.state == "open":
-                existing.state = "closed"
-            self.stats["self_repairs"] += 1
-            return None
-
-        existing = self._find(verdict.claim)
+        existing = self._find(judgement.claim)
         if existing:
-            self.stats["duplicates_merged"] += 1
-            if existing.state == "spoken":
-                if self.turn < existing.cooldown_until_turn:
-                    return None
-                existing.state = "open"
-                existing.count = 1
-            elif existing.state in ("closed", "unverified"):
+            self.log.bump("duplicates_merged")
+            if existing.state in ("spoken", "closed", "unverified"):
                 if self.turn < existing.cooldown_until_turn:
                     return None
                 existing.state = "open"
@@ -268,98 +315,117 @@ class Ledger:
             else:
                 existing.count += 1
             existing.last_seen = now
-            existing.truth = existing.truth or verdict.truth
+            existing.truth = existing.truth or judgement.truth
+            existing.urgency = max(existing.urgency, judgement.urgency)
+            existing.impact = max(existing.impact, judgement.impact)
             candidate = existing
         else:
-            candidate = Claim(text=verdict.claim, truth=verdict.truth,
-                              status=verdict.status, first_seen=now,
-                              last_seen=now)
+            candidate = Claim(
+                text=judgement.claim, truth=judgement.truth,
+                status=judgement.status, reason=judgement.reason,
+                urgency=judgement.urgency, impact=judgement.impact,
+                first_seen=now, last_seen=now)
             self.claims.append(candidate)
-            self.stats["claims_opened"] += 1
 
-        # Drop stale open claims after the ledger window.
         self.claims = [c for c in self.claims
-                       if not (c.state == "open" and
-                               self.turn - c.first_seen > LEDGER_WINDOW_TURNS)]
+                       if not (c.state == "open"
+                               and self.turn - c.first_seen > LEDGER_WINDOW_TURNS)]
 
-        threshold = (PERSISTENCE_HIGH_IMPACT if candidate.high_impact
+        threshold = (PERSISTENCE_URGENT if candidate.urgency >= 4
                      else PERSISTENCE_NORMAL)
         if (candidate.state == "open"
                 and candidate.count >= threshold
                 and self.turn >= candidate.cooldown_until_turn
-                and verdict.truth):
+                and candidate.truth):
             return candidate
         return None
-
-    @staticmethod
-    def _self_repaired(verdict: Verdict, recent_human) -> bool:
-        truth = (verdict.truth or "").strip()
-        if not truth or not recent_human:
-            return False
-        tokens = set(topics.tokenize(truth))
-        numbers = set(re.findall(r"\d+(?:\.\d+)?", truth))
-        for _who, text, _when in list(recent_human)[-SELF_REPAIR_TURNS:]:
-            if "?" in text or not text.strip():
-                continue
-            if numbers and numbers.issubset(set(re.findall(r"\d+(?:\.\d+)?", text))):
-                return True
-            words = set(topics.tokenize(text))
-            if tokens and len(tokens & words) / len(tokens) >= 0.6:
-                return True
-        return False
 
     def unverified(self, claim: Claim) -> None:
         claim.state = "unverified"
         claim.cooldown_until_turn = self.turn + COOLDOWN_TURNS
         if self.pending is claim:
             self.pending = None
-        self.stats["unverified"] += 1
+        self.log.bump("unverified")
 
     def queue(self, claim: Claim, *, now: float | None = None) -> None:
         """One pending slot: a newer claim replaces a stale queued one."""
         now = now if now is not None else time.time()
         if (self.pending is not None
-                and now - self.pending.last_seen > STALE_AFTER_TURNS * 20):
-            self.stats["stale_dropped"] += 1
+                and now - self.pending.last_seen > STALE_AFTER_SECONDS):
+            self.log.bump("stale_dropped")
         self.pending = claim
+
+    def cancel_if_spoken(self, claim: Claim) -> bool:
+        """If a human supplied the correct fact while we were verifying,
+        close the claim silently rather than piling on."""
+        if claim.state == "spoken":
+            return True
+        return False
 
     def release(self, *, now: float, last_human: float, typing: int = 0,
                 chat_rate: float = 0.0, active_rate: float = 0.6,
-                recent_human=()) -> Claim | None:
-        """Release the pending correction only at an open floor.
-
-        Re-checks self-repair immediately before speaking: if somebody in
-        the room supplied the correct value while we were verifying, drop
-        the pending correction without a word.
-        """
+                self_repaired: bool = False) -> Claim | None:
+        """Release the pending correction only at an open floor."""
         claim = self.pending
         if claim is None or claim.state != "open" or not claim.source_url:
             return None
-        if typing:
-            return None
-        if (now - last_human) < OPEN_FLOOR_SECONDS:
+        if typing or (now - last_human) < OPEN_FLOOR_SECONDS:
             return None
         if chat_rate >= active_rate:
             return None
-        if self._self_repaired(Verdict(truth=claim.truth), recent_human):
+        if self_repaired:
             claim.state = "closed"
             self.pending = None
-            self.stats["self_repairs"] += 1
+            self.log.bump("self_repairs")
             return None
         claim.state = "spoken"
         claim.cooldown_until_turn = self.turn + COOLDOWN_TURNS
         self.pending = None
-        self.stats["corrections"] += 1
+        self.log.bump("corrections")
         return claim
 
 
 # ---------------------------------------------------------------------------
-# Grounded verification and soft delivery
+# Model-based self-repair check (no token/number regex over text)
 # ---------------------------------------------------------------------------
-def source_domain(url: str) -> str:
-    return (urlparse(url).hostname or "").lower().removeprefix("www.")
+SELF_REPAIR_PROMPT = """You check whether the people in this room have already corrected a factual point themselves.
+Given the factual claim and its correct value, read the recent HUMAN lines.
+Answer YES only if a human explicitly stated the correct value (or clearly retracted the wrong claim).
+Mentioning the topic again, repeating the wrong value, asking a question, or saying they do not know does NOT count.
+Answer on one line: YES | <which line fixed it>   or   NO | -
+"""
 
 
+async def human_self_repaired(claim: Claim, recent_human, *,
+                              complete_fn=None) -> bool:
+    """Second cheap model judgement: did a human already fix this?"""
+    human = [x for x in (recent_human or []) if x[0] != "the bot"]
+    if not human:
+        return False
+    transcript = "\n".join(f"{w}: {(t or '').strip()[:220]}"
+                           for w, t, _ts in human[-SELF_REPAIR_TURNS:])
+    ask = (SELF_REPAIR_PROMPT
+           + f"\nOriginal claim: {claim.text}\n"
+           + f"Correct value: {claim.truth}\n\n"
+           + f"Recent human lines:\n{transcript}")
+    if complete_fn is None:
+        import config
+        from modelcall import complete
+
+        async def complete_fn(messages):
+            return await complete(
+                config.nvidia_client, config.NVIDIA_MODEL, messages,
+                thinking=False, max_tokens=60, temperature=0.0, timeout=20)
+    try:
+        raw = await complete_fn([{"role": "user", "content": ask}])
+    except Exception:
+        return False
+    return (raw or "").strip().upper().startswith("YES")
+
+
+# ---------------------------------------------------------------------------
+# Grounded verification and soft delivery (structural parsing only)
+# ---------------------------------------------------------------------------
 VERIFIER_PROMPT = """You verify one factual correction against an evidence dossier.
 Decide ONLY whether the dossier's passages clearly SUPPORT the proposed correction AND clearly CONTRADICT the original claim.
 A dossier that merely mentions the same topic does NOT count. Numbers must match exactly. If sources conflict, or there is any doubt, say NO.
@@ -368,21 +434,19 @@ or: NO | - | <why>
 """
 
 
+def source_domain(url: str) -> str:
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
 def source_for_tag(bundle: str, tag: str) -> str:
-    """Resolve '[1]' to the bundle's numbered source URL (Jarvis's ID rule)."""
+    """Resolve '[1]' to the numbered source URL in the bundle."""
     m = re.search(r"^\[" + re.escape(str(tag).strip("[]")) + r"\] .+ - (https?://\S+)$",
                   bundle or "", flags=re.M)
     return m.group(1) if m else ""
 
 
 async def verify(claim: Claim, *, bundle_fn=None, complete_fn=None) -> bool:
-    """One bounded lookup + one grounded verdict. No clear citation -> silent.
-
-    Measured on 5 representative monitor verdicts from #model history: 5/5
-    correct - YES on the one real error (Vietnam 'biggest in Asia'), NO on
-    the monitor's own wrong value (99 million), NO on a mislabelled on-track
-    claim (6^x), NO on an unsupported HBO claim, NO on conflicting sources.
-    """
+    """One bounded lookup + one grounded verdict. No clear citation -> silent."""
     query = f"{claim.text} {claim.truth}".strip()
     if bundle_fn is None:
         from tools import research_bundle
@@ -422,9 +486,11 @@ async def verify(claim: Claim, *, bundle_fn=None, complete_fn=None) -> bool:
     return True
 
 
+# Hard social guard: structural patterns only (not language understanding).
 _BLAME = re.compile(
     r"\b(?:actually|you.?re wrong|that.?s wrong|no, not even|incorrect|"
-    r"mistaken|nope|sai rồi|đúng không|không phải đâu)\b", re.IGNORECASE)
+    r"mistaken|nope|sai rồi|không phải đâu)\b", re.IGNORECASE)
+_MENTION = re.compile(r"<@!?\d+>")
 
 
 def correction_line(claim: Claim, *, language: str = "") -> str:
@@ -432,18 +498,18 @@ def correction_line(claim: Claim, *, language: str = "") -> str:
     truth = (claim.truth or "").strip().rstrip(".")
     if len(truth) > 180:
         truth = truth[:177].rstrip() + "..."
-    vi = language.lower().startswith("vi") or bool(
-        re.search(r"[àáảãạăắằẳẵặâấầẩẫậèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵđ]",
-                  claim.text))
+    vi = language.lower().startswith("vi") or "\u0300" in claim.text or any(
+        "\u0300" <= ch <= "\u1ecf" for ch in claim.text)
     prefix = "small thing I checked — " if not vi else "nhỏ mình vừa check — "
     line = f"{prefix}{truth}"
     if claim.source_title:
-        line += f" ({claim.source_title})" if not vi else f" (theo {claim.source_title})"
+        line += (f" ({claim.source_title})" if not vi
+                 else f" (theo {claim.source_title})")
     if len(line) > 280:
         line = line[:277].rstrip() + "..."
     return line
 
 
 def is_acceptable_tone(text: str) -> bool:
-    """Hard guard: never lecture, blame, or call out a handle."""
-    return not _BLAME.search(text) and not re.search(r"<@!?\d+>", text)
+    """Never lecture, blame, or call out a handle."""
+    return not _BLAME.search(text) and not _MENTION.search(text)

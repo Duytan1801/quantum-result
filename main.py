@@ -1098,9 +1098,10 @@ def proactive_status():
             out.append(f"    last conversation solved at: {int(state.solved_end)}")
         _led = FACTCHECK.get(cid)
         if _led is not None:
-            out.append(
-                "    factcheck ledger: "
-                + ", ".join(f"{k} {v}" for k, v in _led.stats.items()))
+            out.append("    detector counts: " + ", ".join(
+                f"{k} {v}" for k, v in _led.log.counts.items()))
+            for _line in _led.log.lines[-3:]:
+                out.append(f"    decision: {_line}")
         try:
             model = asyncio.run(_room_model(cid))
         except Exception:
@@ -2833,19 +2834,26 @@ async def on_ready():
 
 def _fact_ledger(channel_id: str):
     import factcheck
+    from proactive import state_for
 
-    return FACTCHECK.setdefault(channel_id, factcheck.Ledger())
+    if channel_id not in FACTCHECK:
+        st = state_for(channel_id)
+        log = factcheck.ReasonLog.load(st.decision_log)
+        FACTCHECK[channel_id] = factcheck.Ledger(log)
+    return FACTCHECK[channel_id]
 
 
 async def _factcheck_release(channel_id: str, channel):
     """Wait for an open conversational floor, then send one grounded fix.
 
-    Self-repair is re-checked right before sending, so if a human supplied
-    the correct fact while we were verifying, nothing is posted.
+    Self-repair is re-checked by the model right before sending, so if a
+    human supplied the correct fact while we were verifying, nothing is
+    posted.
     """
     import cadence
     import factcheck
-    from proactive import current_language, note_bot, state_for
+    from proactive import (_changed, current_language, note_bot, save_state,
+                           state_for)
 
     ledger = _fact_ledger(channel_id)
     deadline = time.monotonic() + 75
@@ -2860,27 +2868,43 @@ async def _factcheck_release(channel_id: str, channel):
             lines = await _recent_messages_timed(channel, limit=20)
             human = [x for x in lines if x[0] != "the bot"]
             st = state_for(channel_id)
-            speed = cadence.chat_speed(human, now=time.time(),
+            now = time.time()
+            speed = cadence.chat_speed(human, now=now,
                                        window=cadence.ACTIVE_WINDOW)
+            typing = len(typing_authors(channel_id))
+            rate = speed.get("rate", 0.0)
+            active_rate = st.active_rate or cadence.DEFAULT_ACTIVE_RATE
+            claim = ledger.pending
+            # Only spend the self-repair call when the floor is otherwise open.
+            repaired = False
+            if (claim is not None and not typing
+                    and (now - st.last_human) >= factcheck.OPEN_FLOOR_SECONDS
+                    and rate < active_rate):
+                repaired = await asyncio.wait_for(
+                    factcheck.human_self_repaired(
+                        claim, human[-factcheck.SELF_REPAIR_TURNS:]),
+                    timeout=25)
             claim = ledger.release(
-                now=time.time(), last_human=st.last_human,
-                typing=len(typing_authors(channel_id)),
-                chat_rate=speed.get("rate", 0.0),
-                active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE,
-                recent_human=human[-factcheck.SELF_REPAIR_TURNS:])
+                now=now, last_human=st.last_human, typing=typing,
+                chat_rate=rate, active_rate=active_rate,
+                self_repaired=repaired)
             if claim is None:
                 continue
             text = factcheck.correction_line(
                 claim, language=current_language(channel_id))
             if not factcheck.is_acceptable_tone(text):
                 claim.state = "unverified"
+                ledger.log.bump("unverified")
                 return
             async with _channel_lock(channel_id):
                 await send_long(channel, text,
                                 footer=f"source: {claim.source_title}")
                 note_bot(channel_id)
+            st.decision_log = ledger.log.serialise()
+            _changed(st, "decision_log")
+            await save_state(channel_id)
             print(f"factcheck: corrected {claim.text!r} in {channel_id} "
-                  f"({ledger.stats})")
+                  f"({ledger.log.counts})")
             return
         except Exception as exc:
             print(f"factcheck: release skipped in {channel_id}: "
@@ -2889,12 +2913,12 @@ async def _factcheck_release(channel_id: str, channel):
 
 
 async def _factcheck_turn(channel_id: str, channel, content: str):
-    """Monitor one human-to-human turn for a load-bearing false fact."""
+    """One contextual, reason-producing decision on every human turn."""
+    import cadence
     import factcheck
+    from proactive import _changed, save_state, state_for
 
     if _SHUTDOWN or is_detached(channel_id) or is_silenced(channel_id):
-        return
-    if not factcheck.monitor_needed(content):
         return
     try:
         lines = await _recent_messages_timed(channel, limit=16)
@@ -2903,26 +2927,47 @@ async def _factcheck_turn(channel_id: str, channel, content: str):
                 or not content.strip().startswith(human[-1][1].strip()[:80])):
             return  # the room has already moved on
         ledger = _fact_ledger(channel_id)
-        verdict = await asyncio.wait_for(
-            factcheck.monitor_turn(human), timeout=30)
-        if not verdict.actionable:
+        st = state_for(channel_id)
+        now = time.time()
+        judgement = await asyncio.wait_for(
+            factcheck.judge_turn(human), timeout=30)
+        ledger.log.add(judgement, now)
+        st.decision_log = ledger.log.serialise()
+        _changed(st, "decision_log")
+        if not judgement.actionable:
+            await save_state(channel_id)
             return
-        candidate = ledger.observe(
-            verdict, now=time.time(),
-            recent_human=human[-factcheck.SELF_REPAIR_TURNS - 1:-1])
+        speed = cadence.chat_speed(human, now=now,
+                                   window=cadence.ACTIVE_WINDOW)
+        ok, benefit, threshold = factcheck.worth_acting(
+            judgement, typing=len(typing_authors(channel_id)),
+            chat_rate=speed.get("rate", 0.0),
+            active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE,
+            last_bot=st.last_bot, now=now)
+        if not ok:
+            print(f"detector: deferring {judgement.status} "
+                  f"(benefit {benefit:.2f} <= cost {threshold:.2f}): "
+                  f"{judgement.reason}")
+            await save_state(channel_id)
+            return
+        candidate = ledger.observe(judgement, now=now)
+        await save_state(channel_id)
         if candidate is None:
             return
-        ok = await asyncio.wait_for(
+        verified = await asyncio.wait_for(
             factcheck.verify(candidate), timeout=40)
-        if not ok:
+        if not verified:
             ledger.unverified(candidate)
-            print(f"factcheck: no grounded source for "
+            st.decision_log = ledger.log.serialise()
+            _changed(st, "decision_log")
+            await save_state(channel_id)
+            print(f"detector: no grounded source for "
                   f"{candidate.text!r} - staying quiet")
             return
         ledger.queue(candidate)
         asyncio.create_task(_factcheck_release(channel_id, channel))
     except Exception as exc:
-        print(f"factcheck: monitor skipped in {channel_id}: "
+        print(f"detector: turn skipped in {channel_id}: "
               f"{str(exc)[:120]}")
 
 
