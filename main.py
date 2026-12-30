@@ -1096,6 +1096,11 @@ def proactive_status():
                 pass
         if state.solved_end:
             out.append(f"    last conversation solved at: {int(state.solved_end)}")
+        _led = FACTCHECK.get(cid)
+        if _led is not None:
+            out.append(
+                "    factcheck ledger: "
+                + ", ".join(f"{k} {v}" for k, v in _led.stats.items()))
         try:
             model = asyncio.run(_room_model(cid))
         except Exception:
@@ -2667,6 +2672,9 @@ def _watch_gateway():
 
 GATEWAY: dict = {"ok": False, "at": 0.0}
 _SHUTDOWN = False
+# One claim ledger per room: distinct factual errors are tracked
+# independently; one error can never produce a stream of corrections.
+FACTCHECK: dict = {}
 
 
 @bot.event
@@ -2823,6 +2831,101 @@ async def on_ready():
     # on_ready fires.
 
 
+def _fact_ledger(channel_id: str):
+    import factcheck
+
+    return FACTCHECK.setdefault(channel_id, factcheck.Ledger())
+
+
+async def _factcheck_release(channel_id: str, channel):
+    """Wait for an open conversational floor, then send one grounded fix.
+
+    Self-repair is re-checked right before sending, so if a human supplied
+    the correct fact while we were verifying, nothing is posted.
+    """
+    import cadence
+    import factcheck
+    from proactive import current_language, note_bot, state_for
+
+    ledger = _fact_ledger(channel_id)
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline and ledger.pending is not None:
+        await asyncio.sleep(5)
+        if _SHUTDOWN or is_detached(channel_id):
+            return
+        if is_silenced(channel_id):
+            ledger.pending = None
+            return
+        try:
+            lines = await _recent_messages_timed(channel, limit=20)
+            human = [x for x in lines if x[0] != "the bot"]
+            st = state_for(channel_id)
+            speed = cadence.chat_speed(human, now=time.time(),
+                                       window=cadence.ACTIVE_WINDOW)
+            claim = ledger.release(
+                now=time.time(), last_human=st.last_human,
+                typing=len(typing_authors(channel_id)),
+                chat_rate=speed.get("rate", 0.0),
+                active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE,
+                recent_human=human[-factcheck.SELF_REPAIR_TURNS:])
+            if claim is None:
+                continue
+            text = factcheck.correction_line(
+                claim, language=current_language(channel_id))
+            if not factcheck.is_acceptable_tone(text):
+                claim.state = "unverified"
+                return
+            async with _channel_lock(channel_id):
+                await send_long(channel, text,
+                                footer=f"source: {claim.source_title}")
+                note_bot(channel_id)
+            print(f"factcheck: corrected {claim.text!r} in {channel_id} "
+                  f"({ledger.stats})")
+            return
+        except Exception as exc:
+            print(f"factcheck: release skipped in {channel_id}: "
+                  f"{str(exc)[:120]}")
+            return
+
+
+async def _factcheck_turn(channel_id: str, channel, content: str):
+    """Monitor one human-to-human turn for a load-bearing false fact."""
+    import factcheck
+
+    if _SHUTDOWN or is_detached(channel_id) or is_silenced(channel_id):
+        return
+    if not factcheck.monitor_needed(content):
+        return
+    try:
+        lines = await _recent_messages_timed(channel, limit=16)
+        human = [x for x in lines if x[0] != "the bot"]
+        if (not human
+                or not content.strip().startswith(human[-1][1].strip()[:80])):
+            return  # the room has already moved on
+        ledger = _fact_ledger(channel_id)
+        verdict = await asyncio.wait_for(
+            factcheck.monitor_turn(human), timeout=30)
+        if not verdict.actionable:
+            return
+        candidate = ledger.observe(
+            verdict, now=time.time(),
+            recent_human=human[-factcheck.SELF_REPAIR_TURNS - 1:-1])
+        if candidate is None:
+            return
+        ok = await asyncio.wait_for(
+            factcheck.verify(candidate), timeout=40)
+        if not ok:
+            ledger.unverified(candidate)
+            print(f"factcheck: no grounded source for "
+                  f"{candidate.text!r} - staying quiet")
+            return
+        ledger.queue(candidate)
+        asyncio.create_task(_factcheck_release(channel_id, channel))
+    except Exception as exc:
+        print(f"factcheck: monitor skipped in {channel_id}: "
+              f"{str(exc)[:120]}")
+
+
 @bot.event
 async def on_message(message):
     if _SHUTDOWN:
@@ -2958,6 +3061,19 @@ async def on_message(message):
     # A channel that has other people in it is a room, not a private chat.
     if not is_dm:
         await _channel_is_shared(channel_id, message.channel)
+
+    # A human-to-human factual error can poison everything that follows.
+    # If nobody called Lain directly, run the claim monitor in the
+    # background; it only speaks when a source clearly contradicts the
+    # claim and the room has not already corrected itself.
+    if (chat_on and not is_dm and not is_detached(channel_id)
+            and not wants_bot and not mentioned):
+        asyncio.create_task(
+            _factcheck_turn(channel_id, message.channel, message.content))
+    elif wants_bot:
+        # A direct request takes priority over any queued correction.
+        if channel_id in FACTCHECK:
+            FACTCHECK[channel_id].pending = None
 
     # Who is in the room, and who is talking. Read from the channel, so the
     # bot always has the names it needs without anybody being listed in the

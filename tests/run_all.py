@@ -36,6 +36,7 @@ QUICK = [
     "test_newsfeed.py",
     "test_retry.py",
     "test_proactive.py",
+    "test_factcheck.py",
     "test_model_command.py",
     "test_kaggle.py",
     "test_schedule.py",
