@@ -2852,8 +2852,8 @@ async def _factcheck_release(channel_id: str, channel):
     """
     import cadence
     import factcheck
-    from proactive import (_changed, current_language, note_bot, save_state,
-                           state_for)
+    from proactive import (_changed, current_language, is_silenced, note_bot,
+                           save_state, state_for)
 
     ledger = _fact_ledger(channel_id)
     deadline = time.monotonic() + 75
@@ -2916,7 +2916,7 @@ async def _factcheck_turn(channel_id: str, channel, content: str):
     """One contextual, reason-producing decision on every human turn."""
     import cadence
     import factcheck
-    from proactive import _changed, save_state, state_for
+    from proactive import _changed, is_silenced, save_state, state_for
 
     if _SHUTDOWN or is_detached(channel_id) or is_silenced(channel_id):
         return

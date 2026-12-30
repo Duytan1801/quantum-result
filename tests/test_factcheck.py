@@ -98,9 +98,13 @@ def main():
     print("=" * 70)
     print("claim ledger: per claim, no global budget")
     print("=" * 70)
+    # Non-urgent claim: 2-turn persistence, 20 s floor, strict rate.
+    calm = verdict("correct_fact", "minor definition", "NP complete",
+                   "in NP and NP-hard", 3, 3, "yes")
     led = factcheck.Ledger(log)
-    c1 = led.observe(j, now=now)
-    check_true("urgent error fires at tau=1", c1 is not None)
+    check("non-urgent claim waits for tau=2", led.observe(calm, now=now), None)
+    c1 = led.observe(calm, now=now + 5)
+    check_true("fires on second turn", c1 is not None)
     c1.source_url = "https://example.org/asia-area"
     c1.source_title = "example.org"
     led.queue(c1)
@@ -110,9 +114,20 @@ def main():
           led.release(now=now + 10, last_human=now), None)
     check("fast chat holds the floor",
           led.release(now=now + 60, last_human=now, chat_rate=1.2), None)
-    got = led.release(now=now + 90, last_human=now, chat_rate=0.2)
+    got = led.release(now=now + 60, last_human=now, chat_rate=0.2)
     check("released when floor is open", got, c1)
     check("correction counted", led.log.counts.get("corrections", 0), 1)
+
+    # High-urgency verified error: shorter 8 s floor (Kendrick 2015).
+    led_u = factcheck.Ledger()
+    cu = led_u.observe(j, now=now)
+    check_true("urgent error fires at tau=1", cu is not None)
+    cu.source_url = "https://example.org/asia-area"
+    led_u.queue(cu)
+    check("urgent claim still waits 8s",
+          led_u.release(now=now + 5, last_human=now), None)
+    check("urgent claim releases in a fast exchange",
+          led_u.release(now=now + 9, last_human=now, chat_rate=0.8), cu)
 
     led_sr = factcheck.Ledger()
     sr = led_sr.observe(j, now=now)
@@ -190,7 +205,7 @@ def main():
         ok = await factcheck.verify(
             c, bundle_fn=lambda _q: asyncio.sleep(0, result=bundle_yes),
             complete_fn=lambda _m: asyncio.sleep(
-                0, result="YES | [1] | Russia is the largest country in Asia."))
+                0, result="YES | [1] | Russia is the largest country in Asia, about 17 million km2."))
         check("real error with cited source is verified", ok, True)
         check("source URL resolved from [1]", c.source_url,
               "https://georank.org/size/russia/vietnam")
@@ -205,7 +220,7 @@ def main():
         ok3 = await factcheck.verify(
             c3, bundle_fn=lambda _q: asyncio.sleep(0, result=bundle_yes),
             complete_fn=lambda _m: asyncio.sleep(
-                0, result="YES | [9] | hallucinated source"))
+                0, result="YES | [9] | hallucinated source and some detail"))
         check("unresolvable source tag is rejected", ok3, False)
 
         # Every human turn gets a reason-producing judgement, no regex gate.

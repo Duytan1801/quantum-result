@@ -369,9 +369,16 @@ class Ledger:
         claim = self.pending
         if claim is None or claim.state != "open" or not claim.source_url:
             return None
-        if typing or (now - last_human) < OPEN_FLOOR_SECONDS:
+        # Kendrick (2015): definitive other-corrections land with almost no
+        # delay (median 274 ms), unlike repair requests which are withheld.
+        # A verified high-urgency false premise therefore gets a shorter
+        # floor (~8 s) and tolerates a faster exchange, as long as nobody
+        # is typing and nobody has self-corrected.
+        urgent = claim.urgency >= 4 and claim.impact >= 4
+        floor = 8.0 if urgent else OPEN_FLOOR_SECONDS
+        if typing or (now - last_human) < floor:
             return None
-        if chat_rate >= active_rate:
+        if chat_rate > (active_rate * 1.5 if urgent else active_rate):
             return None
         if self_repaired:
             claim.state = "closed"
@@ -426,10 +433,11 @@ async def human_self_repaired(claim: Claim, recent_human, *,
 # ---------------------------------------------------------------------------
 # Grounded verification and soft delivery (structural parsing only)
 # ---------------------------------------------------------------------------
-VERIFIER_PROMPT = """You verify one factual correction against an evidence dossier.
-Decide ONLY whether the dossier's passages clearly SUPPORT the proposed correction AND clearly CONTRADICT the original claim.
-A dossier that merely mentions the same topic does NOT count. Numbers must match exactly. If sources conflict, or there is any doubt, say NO.
-Answer on one line: YES | <source number> | <one short sentence from the passage that proves it>
+VERIFIER_PROMPT = """You verify a proposed factual correction against an evidence dossier.
+First decide: do the dossier's passages clearly CONTRADICT the original claim?
+Second: do they give a clear, source-backed correction? A qualified answer is fine when sources use different conventions (e.g. including vs excluding transcontinental countries), as long as the original claim is clearly false under every convention.
+If the dossier only mentions the topic without settling it, or sources disagree about whether the original claim is false, say NO.
+Answer on one line: YES | <source number> | <short qualified correction supported by that source>
 or: NO | - | <why>
 """
 
@@ -447,7 +455,9 @@ def source_for_tag(bundle: str, tag: str) -> str:
 
 async def verify(claim: Claim, *, bundle_fn=None, complete_fn=None) -> bool:
     """One bounded lookup + one grounded verdict. No clear citation -> silent."""
-    query = f"{claim.text} {claim.truth}".strip()
+    # Neutral query: anchoring on the monitor's guessed value can pull in
+    # sources arguing about that value instead of settling the claim.
+    query = f"{claim.text} fact check".strip()
     if bundle_fn is None:
         from tools import research_bundle
 
@@ -476,11 +486,16 @@ async def verify(claim: Claim, *, bundle_fn=None, complete_fn=None) -> bool:
     except Exception:
         return False
     parts = [p.strip() for p in (raw or "").split("|")]
-    if len(parts) < 2 or parts[0].upper() != "YES":
+    if len(parts) < 3 or parts[0].upper() != "YES":
         return False
     url = source_for_tag(bundle, parts[1])
     if not url:
         return False
+    # The delivered sentence comes from the grounded verdict, not from the
+    # monitor's unverified guess (which once hallucinated "99 million").
+    proof = parts[2].strip()
+    if proof:
+        claim.truth = proof[:240]
     claim.source_url = url
     claim.source_title = source_domain(url)
     return True

@@ -243,6 +243,41 @@ async def search_sources(query: str, count: int = 6) -> tuple[str, str]:
     return lang, "langsearch"
 
 
+async def search_both(query: str, count: int = 6) -> tuple[str, str]:
+    """Query both independent indices in parallel and merge, deduping URLs.
+
+    One engine alone can hands back a stale or wrong number (e.g. 'China
+    is the biggest country in Asia at 9.6M km2', omitting Russia). Two
+    independent indices make conflicts visible instead of hiding them.
+    """
+    tav_task = tavily_search(query, count=count)
+    lang_task = web_search(query, count=count, deep=True)
+    tav, lang_text = await asyncio.gather(tav_task, lang_task,
+                                          return_exceptions=True)
+    tav = tav if isinstance(tav, list) else []
+    lang_text = lang_text if isinstance(lang_text, str) else ""
+    engines = []
+    if tav:
+        engines.append("tavily")
+    if lang_text and not lang_text.startswith("Error:"):
+        engines.append("langsearch")
+    seen = set()
+    merged = []
+    for src in tav:
+        url = (src.get("url") or "").strip()
+        if url and url not in seen:
+            seen.add(url)
+            merged.append(src)
+    for block in _parse_search_results(lang_text):
+        url = (block.get("url") or "").strip()
+        if url and url not in seen:
+            seen.add(url)
+            merged.append(block)
+    if merged:
+        return format_search_results(merged[:count + 4]), "+".join(engines)
+    return lang_text or format_search_results(tav), "none"
+
+
 # ---------------------------------------------------------------------------
 # Web search
 # ---------------------------------------------------------------------------
@@ -1799,13 +1834,9 @@ async def research_bundle(query: str, count: int = 6,
     if cached is not None:
         return cached
 
-    found, engine = await search_sources(query, count=count)
-    if found.startswith("Error:") or found == "No results found.":
-        # If the primary engine returned nothing useful, try the other one.
-        if engine == "tavily":
-            found, engine = await web_search(query, count=count, deep=True), "langsearch"
-    if found.startswith("Error:") or found == "No results found.":
-        return found
+    found, engine = await search_both(query, count=count)
+    if found.startswith("Error:") or found == "No results found." or engine == "none":
+        return "No results found."
     results = _parse_search_results(found)
     if not results:
         return "No readable sources found for that question."
