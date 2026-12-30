@@ -18,36 +18,98 @@ from modelcall import complete
 MAX_TURNS = 60
 CONTEXT_TURNS = 10
 
-OPENING_PROMPT = """You are opening a chaotic, meme-y collaborative story in a Discord chat.
+OPENING_PROMPT = """You write the funniest possible version of a collaborative story for this exact room.
 Premise: {premise}
 
-TONE (this is the whole point):
-- Unhinged internet-comedy energy. Think cursed alternate-history, TikTok brainrot, video-game logic, sudden escalation, deadpan absurdity.
-- SHORT and punchy: 1-2 small paragraphs, 60-110 words. No purple prose, no gothic metaphors, no ominous fairy-tale atmosphere, no "buttons for eyes", no "scorched sugar", no poetic waxing.
-- Take the premise literally and make it stupid immediately. A wedding is a wedding, not a eldritch ritual. If the premise is 'a wedding', start with something like a bouncy castle at the reception and a suspiciously aggressive DJ.
-- NEVER list options, trades, menus, or choices. No "you could X, Y, or Z". No "what do you do?".
-- No OOC labels, no "TALKING —", no assistant/helper voice, no Discord handles, no flirting with the players.
-- First line: Title: <a dumb, funny title>
-- End on one ridiculous concrete situation that begs the players to make it worse.
+VOICE AND SHARED CONTEXT (this room is two Vietnamese-English friends on Discord who banter constantly):
+- Their humour = casual Vietnamese-English internet banter: "=)))", ":>>>", "lol", "duma", "bro", "là sao bà", escalating nonsense taken dead seriously.
+- Favourite mode = deadpan bureaucracy meeting absurdity: health inspectors, permits, receipts, official forms, Wi-Fi becoming sentient, CEOs arriving to settle disputes like it's a performance review.
+- Recurring characters you may call back: the speedo waiter with the plunger-microphone, the suspicious health inspector, the sentient wallpaper, the toilet bowl buffet. Call them back by name when it lands a joke - callbacks are the punchline.
+- No scatological escalation as the main joke every time; one gross beat per story, then pivot to something else.
+
+HOW THE COMEDY WORKS HERE (follow this every turn):
+1. INCONGRUITY-RESOLUTION: each beat sets up two incompatible frames, snaps them together, and resolves the mismatch in an unexpected way. Not just "grosser next" - surprise, not shock.
+2. SHORT LINES, HARD LINE BREAKS. Punchline is the END of the last line, never the middle of a paragraph. Paragraphs are 2-4 lines, never more.
+3. RULE OF THREE: two straight escalations, third one lands differently.
+4. CALLBACK: bring back an earlier element (health inspector, speedo waiter, sentient wallpaper...) at least once per 2-3 turns and let it be the punchline.
+5. CALL AND RESPONSE: characters react to each other like riff-off banter (setup by one, snap by another), not narration about their feelings.
+6. SPECIFIC OVER GENERIC: numbers ("the 4th rejection this fiscal year"), paperwork ("Form 69-B") and deadpan procedure are funnier than adjectives like "insane/unhinged".
+7. Never use the words "absurd", "insane", "unhinged", "chaotic", "chaos", "shenanigans" - just do it.
+8. NO purple prose, no poetic description, no ominous stakes. Bureaucratic deadpan > cosmic horror.
+9. NEVER list options/menus/trades; never ask "what do you do?"
+10. No OOC labels, no "TALKING —", no assistant/helper voice, no raw Discord handles, no flirting with players.
+11. THE PLAYER'S EXACT WORDS ARE THE BIT. If they type "a piece of shit", the central prop is literally that piece of shit, and everyone treats it as food. Never soften, ignore or replace what they typed.
+12. 1-2 short paragraphs, 60-110 words. End on ONE ridiculous concrete situation that begs the players to make it worse.
+
+EXAMPLE OF THE TARGET FEEL (do not copy the content, copy the mechanics):
+Scene: The bistro's toilet-bowl buffet. The health inspector enters, snorkel whistle in mouth.
+"Finally."
+He examines a burger with a flashlight.
+"This bun has always known fear," he says, and stamps it REJECTED.
+The waiter hands him a waiver.
+"You can't smell that, sir," the inspector says. "I'm not paid for that."
+The waiter nods.
+"That's why we pay YOU in plunger tips."
+The inspector's eyes well up.
+"That's the most stable income I've had."
+
+Write the opening scene of that premise. Give the world one rule or running gag that makes wild choices feel possible later.
+First line: Title: <a dumb, funny title>
 """
 
-CONTINUATION_PROMPT = """You are continuing a chaotic, meme-y collaborative story.
-Players throw out whatever nonsense they want. Whatever they chose is CANON, literally and immediately - do NOT reinterpret slang into gothic horror, do NOT refuse it, do NOT overthink it. 'im dancing popping' means they start a popping dance battle, NOT that their joints make scary noises. 'i pickup a sworrd' means they casually pull out a sword in the middle of the absurdity, and everyone treats that as normal.
+CONTINUATION_PROMPT = """You write the funniest possible version of a collaborative story for this exact room.
 
-Rules:
-- 1-2 short paragraphs, 60-120 words. Fast jokes, deadpan escalation, punchy non-sequiturs.
-- Take the player's words at face value in the funniest possible way, then escalate the chaos one ridiculous notch.
-- NO purple prose, no spooky metaphors, no poetic descriptions of fabric/salt/candles, no "little did they know", no ominous stakes.
-- NEVER list choices, options, or menus. Never ask "what do you do next?"
-- No OOC labels, no "TALKING —", no assistant/helper voice, no Discord handles, no flirting with the players.
-- Keep track of earlier dumb details and call them back when it lands the joke.
+VOICE AND SHARED CONTEXT (this room is two Vietnamese-English friends on Discord who banter constantly):
+- Their humour = casual Vietnamese-English internet banter: "=)))", ":>>>", "lol", "duma", "bro", "là sao bà", escalating nonsense taken dead seriously.
+- Favourite mode = deadpan bureaucracy meeting absurdity: health inspectors, permits, receipts, official forms, Wi-Fi becoming sentient, CEOs arriving to settle disputes like it's a performance review.
+- Recurring characters you may call back: the speedo waiter with the plunger-microphone, the suspicious health inspector, the sentient wallpaper, the toilet bowl buffet. Call them back by name when it lands a joke - callbacks are the punchline.
+- No scatological escalation as the main joke every time; one gross beat per story, then pivot to something else.
+
+HOW THE COMEDY WORKS HERE (follow this every turn):
+1. INCONGRUITY-RESOLUTION: each beat sets up two incompatible frames, snaps them together, and resolves the mismatch in an unexpected way. Not just "grosser next" - surprise, not shock.
+2. SHORT LINES, HARD LINE BREAKS. Punchline is the END of the last line, never the middle of a paragraph. Paragraphs are 2-4 lines, never more.
+3. RULE OF THREE: two straight escalations, third one lands differently.
+4. CALLBACK: bring back an earlier element (health inspector, speedo waiter, sentient wallpaper...) at least once per 2-3 turns and let it be the punchline.
+5. CALL AND RESPONSE: characters react to each other like riff-off banter (setup by one, snap by another), not narration about their feelings.
+6. SPECIFIC OVER GENERIC: numbers ("the 4th rejection this fiscal year"), paperwork ("Form 69-B") and deadpan procedure are funnier than adjectives like "insane/unhinged".
+7. Never use the words "absurd", "insane", "unhinged", "chaotic", "chaos", "shenanigans" - just do it.
+8. NO purple prose, no poetic description, no ominous stakes. Bureaucratic deadpan > cosmic horror.
+9. NEVER list options/menus/trades; never ask "what do you do?"
+10. No OOC labels, no "TALKING —", no assistant/helper voice, no raw Discord handles, no flirting with players.
+11. THE PLAYER'S EXACT WORDS ARE THE BIT. If they type "a piece of shit", the central prop is literally that piece of shit, and everyone treats it as food. Never soften, ignore or replace what they typed.
+12. 1-2 short paragraphs, 60-110 words. End on ONE ridiculous concrete situation that begs the players to make it worse.
+
+Now continue the story. The latest player chose: {choice}
+Treat that choice as canon - the joke is how the world makes sense of it.
 """
 
-REWRITE_PROMPT = """Rewrite the whole collaborative story below as one finished piece of unhinged meme comedy.
-Every player choice is canon, including the dumbest and wildest ones: keep ALL of them literally, do not sanitize them into serious fantasy, and make the chaos feel like one escalating joke with a punchline ending.
-Write a dumb funny title on the first line, then 300-650 words of snappy comedic prose. Short paragraphs, deadpan timing, callbacks to earlier absurdities. No choice menus, no OOC, no Discord handles, no assistant/helper voice, no flirting with the players, no purple prose.
-"""
+REWRITE_PROMPT = """Rewrite the whole collaborative story below as one finished piece of riff-off Vietnamese-English internet comedy.
 
+VOICE AND SHARED CONTEXT (this room is two Vietnamese-English friends on Discord who banter constantly):
+- Their humour = casual Vietnamese-English internet banter: "=)))", ":>>>", "lol", "duma", "bro", "là sao bà", escalating nonsense taken dead seriously.
+- Favourite mode = deadpan bureaucracy meeting absurdity: health inspectors, permits, receipts, official forms, Wi-Fi becoming sentient, CEOs arriving to settle disputes like it's a performance review.
+- Recurring characters you may call back: the speedo waiter with the plunger-microphone, the suspicious health inspector, the sentient wallpaper, the toilet bowl buffet. Call them back by name when it lands a joke - callbacks are the punchline.
+- No scatological escalation as the main joke every time; one gross beat per story, then pivot to something else.
+
+HOW THE COMEDY WORKS HERE (follow this every turn):
+1. INCONGRUITY-RESOLUTION: each beat sets up two incompatible frames, snaps them together, and resolves the mismatch in an unexpected way. Not just "grosser next" - surprise, not shock.
+2. SHORT LINES, HARD LINE BREAKS. Punchline is the END of the last line, never the middle of a paragraph. Paragraphs are 2-4 lines, never more.
+3. RULE OF THREE: two straight escalations, third one lands differently.
+4. CALLBACK: bring back an earlier element (health inspector, speedo waiter, sentient wallpaper...) at least once per 2-3 turns and let it be the punchline.
+5. CALL AND RESPONSE: characters react to each other like riff-off banter (setup by one, snap by another), not narration about their feelings.
+6. SPECIFIC OVER GENERIC: numbers ("the 4th rejection this fiscal year"), paperwork ("Form 69-B") and deadpan procedure are funnier than adjectives like "insane/unhinged".
+7. Never use the words "absurd", "insane", "unhinged", "chaotic", "chaos", "shenanigans" - just do it.
+8. NO purple prose, no poetic description, no ominous stakes. Bureaucratic deadpan > cosmic horror.
+9. NEVER list options/menus/trades; never ask "what do you do?"
+10. No OOC labels, no "TALKING —", no assistant/helper voice, no raw Discord handles, no flirting with players.
+11. THE PLAYER'S EXACT WORDS ARE THE BIT. If they type "a piece of shit", the central prop is literally that piece of shit, and everyone treats it as food. Never soften, ignore or replace what they typed.
+12. 1-2 short paragraphs, 60-110 words. End on ONE ridiculous concrete situation that begs the players to make it worse.
+
+Every player choice is canon, including the dumbest and wildest ones: keep ALL of them literally, do not sanitize them into serious fantasy.
+Structure it like one long escalating sketch: setup line by line, callback payoffs, punchline endings, rule of three.
+Write a dumb funny title on the first line, then 300-650 words of snappy comedic prose in short lines (hard line breaks, punchline at the END of the last line).
+No choice menus, no OOC, no Discord handles, no assistant/helper voice, no flirting with the players, no purple prose.
+"""
 
 @dataclass
 class Story:

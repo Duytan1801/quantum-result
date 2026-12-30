@@ -73,11 +73,17 @@ def main():
     print("story state and prompts")
     print("=" * 70)
     check_true("no-choice rule in opening prompt",
-               "NEVER list options, trades, menus, or choices" in story.OPENING_PROMPT)
+               "NEVER list options/menus/trades" in story.OPENING_PROMPT)
+    check_true("exact-words-are-the-bit rule present",
+               "THE PLAYER'S EXACT WORDS ARE THE BIT" in story.CONTINUATION_PROMPT)
+    check_true("incongruity rule present",
+               "INCONGRUITY-RESOLUTION" in story.CONTINUATION_PROMPT)
+    check_true("room voice baked into prompts",
+               "DUMBEST" in story.REWRITE_PROMPT.upper() or "callback" in story.REWRITE_PROMPT.lower())
     check_true("canon rule in continuation prompt",
-               "Whatever they chose is CANON" in story.CONTINUATION_PROMPT)
+               "canon" in story.CONTINUATION_PROMPT.lower())
     check_true("no helper voice / no handles in continuation",
-               "no Discord handles" in story.CONTINUATION_PROMPT
+               "raw Discord handles" in story.CONTINUATION_PROMPT
                and "no assistant/helper voice" in story.CONTINUATION_PROMPT)
     check_true("rewrite keeps every choice",
                "keep ALL of them literally" in story.REWRITE_PROMPT)
@@ -111,7 +117,7 @@ def main():
         async def fake_complete(messages):
             seen.append(messages)
             system = messages[0]["content"]
-            if "opening a chaotic" in system:
+            if "funniest possible version" in system:
                 return "Title: The Glass Orchard\n\nThe trees grow keys. One of them is yours."
             if "Rewrite the whole collaborative story" in system:
                 return "Title: The Glass Orchard (Final)\n\n" + (
