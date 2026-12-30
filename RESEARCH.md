@@ -37,6 +37,100 @@ Verification: 234/234 in `tests/test_proactive.py`, 19/19 suites; live `/proacti
 3. **Rolling-window re-learning with drift detection**: trigger `learn_end_gap` when recent gaps deviate from the stored one by >25%, rather than only every 20 min.
 4. **Offline replay benchmark** on the exported corpora in `datasets/` (Movie-Dialogs, Ubuntu Chat, Wikipedia Talk) to test TRP / end-gap rules on conversations this room has never had.
 
+## Interference audit (2026-12-30) — the correcting mechanism vs everything else
+
+Scope: factcheck runs as a background task on every human turn in the
+answer channel while Lain's answer path, the proactive detector, the
+story game and commands all work on the same messages. The audit found
+and fixed five interference paths; the rest were verified clean.
+
+Fixed this session:
+
+1. **Silent turns wrote to Turso.** Every human message (99.5% of turns)
+   triggered `save_state` on the detector path. Fix: `decision_log` is
+   kept in memory for plain Silent verdicts; `save_state` now happens only
+   on branches that change behaviour (deferred / watching / verified /
+   queued / unverified). The answer path still does the database writes.
+2. **The just-sent sender held the floor.** A `TYPING_START` from the very
+   author of the judged message stayed "typing" for the 12 s TTL, pricing
+   the floor at 3.0 (benefit 0.56 ≤ cost 0.84 on the live `/proactive`
+   log at 06:47) and suppressing every correction. Fix: the sender of the
+   message being judged is excluded from the typing count used for cost;
+   other typists still hold the floor. Release still re-checks typing at
+   send time.
+3. **Command messages and quiet hours entered the detector.** `!story`,
+   `!start`, `/proactive` etc. are not claims; the detector also spent
+   model calls while the room was meant to be left alone. Fix: the gate
+   requires no command prefix and `not in_quiet_hours(...)`; the release
+   loop also drops any pending correction the moment quiet hours begin.
+4. **Model calls could pile up per channel** in a burst. Fix: one
+   judgement in flight per channel (`FACTCHECK_BUSY`); the rest are
+   skipped, never queued. The answer path is unaffected (separate task).
+5. **Self-repair was judged every 5 s poll** (up to 15 model calls for
+   one pending claim). Fix: at most one self-repair judgement per pending
+   claim (`claim.sr_checked`).
+
+Verified clean (no change needed):
+
+- **Answer path vs factcheck**: factcheck is fire-and-forget
+  (`asyncio.create_task`); it never blocks or delays a direct answer
+  (direct mentions/questions bypass the detector entirely via
+  `wants_bot`/`mentioned`).
+- **Output interleaving**: the release sends under the same per-channel
+  lock as answers (`_channel_lock`), so a correction can never interleave
+  bytes with an answer, and `note_bot` is called so the proactive detector
+  sees Lain has spoken.
+- **Release vs answer path**: at most one correction per queued claim, 75 s
+  deadline, one pending slot with replacement, self-repair re-checked at
+  send time.
+- **Story game / commands vs detector**: experiments hook runs before the
+  detector and commands are excluded from it.
+- **Rate**: ~0.6 msg/min in this room; one ~150-token completion per human
+  turn is negligible next to the answer path.
+
+Measured live after the fixes (`/proactive`, 06:47 log, build 6929897):
+`detector: deferring correct_fact (benefit 0.56 <= cost 0.84)` — the cost
+is now caused *only* by another person actually typing, which is the
+designed floor (TRP). With the sender excluded, cost is 1.0 unless
+somebody else holds the floor.
+
+## Live correctness probe (2026-12-30) — the exact inputs that failed
+
+Replayed the two `#model` false claims through the real judge with the
+real room backdrop (last 16 human lines, `the bot` filtered out), with
+the gate arithmetic from the current build:
+
+| Input (damianlewis479) | Judge verdict | score | Gate (typing=0) | Gate (typing=1) |
+|---|---|---|---|---|
+| `gdp của việt nam luôn giảm` | `correct_fact` u4/i4, evidence yes, claim "Vietnam GDP trend" | 1.00 | **ok** (1.00 > 0.28) | **ok** (1.00 > 0.84) |
+| `gdp của việt nam không có triển vọng` | `correct_fact` u3/i3, evidence yes, claim "Vietnam GDP trend" | 0.56 | **ok** (0.56 > 0.28) | defer (0.56 ≤ 0.84) |
+
+Both previously deferred on the 06:47 log only because of the sender-typing
+artifact. The u3/i3 case still defers while somebody *else* types, which
+is the intended trade-off.
+
+Grounding status: `verify()` on this claim returned grounded=false on
+this host because **local Tavily keyless is IP-rate-limited right now**
+(`ip_rate_limit_exceeded`, 60 s retry) and **local `.env` has
+`LANGSEARCH_API_KEY` empty** — the key lives only on Render, where search
+demonstrably works (06:57 "vietnam population" answer with a cited
+search, the Cuba answer at 06:25:41, both used web search). The verifier
+is intentionally silent without a clear citation, so a search outage
+degrades to silence, not to wrong corrections. The remaining live step —
+a re-posted false claim in `#model` producing an actual source-attributed
+correction — needs a human to post the claim; the whole path from judge
+to send is covered by the offline end-to-end test (`test_detector_wiring.py`
+17/17, incl. the send, `note_bot`, and the persisted decision log).
+
+Correction delivery for language: Vietnamese backdrop produces
+`nhỏ mình vừa check — <truth> (theo <source>)`, verified soft by
+`is_acceptable_tone` + tests; no handle is ever named.
+
+Decision: keep silent→memory-only, corridor through to release unchanged.
+If Tavily keyless keeps rate-limiting the datacenter IP, the real fix is
+a free `TAVILY_API_KEY` on Render (already optional in code), not more
+retries against the answer path.
+
 ## Search tooling benchmark (2026-12-30, from this host)
 
 | Tool / engine | Time | Result |
