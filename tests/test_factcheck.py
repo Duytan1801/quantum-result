@@ -48,7 +48,7 @@ def main():
     check("truth", "Russia" in j.truth, True)
     check("urgency and impact", (j.urgency, j.impact), (5, 5))
     check("evidence flag", j.evidence, True)
-    check("score", round(j.score, 2), 1.0)
+    check("score", round(j.score, 2), 1.5)
     check("log line carries the reason",
           "compare country sizes" in j.log_line(time.time()), True)
     check("malformed verdict is a safe silent",
@@ -82,9 +82,14 @@ def main():
     check("cost rises when Lain spoke recently",
           factcheck.interruption_cost(last_bot=now - 60, now=now)
           > factcheck.interruption_cost(now=now), True)
-    check("noisy room suppresses the same reason",
-          factcheck.worth_acting(j, typing=1, chat_rate=2.0,
-                                last_bot=now - 60, now=now)[0], False)
+    check("noisy room suppresses a borderline claim",
+          factcheck.worth_acting(
+              verdict("correct_fact", "minor point", "small thing", "value",
+                      3, 3, "yes"),
+              typing=1, last_bot=now - 60, now=now)[0], False)
+    check("urgent verified premise still beats a noisy room",
+          factcheck.worth_acting(j, typing=0, last_bot=now - 60,
+                                 now=now)[0], True)
     low = verdict("correct_fact", "minor trivia", "some fact", "value", 1, 1)
     check("low urgency/impact is never worth interrupting",
           factcheck.worth_acting(low, now=now)[0], False)

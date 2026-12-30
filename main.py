@@ -2945,18 +2945,27 @@ async def _factcheck_turn(channel_id: str, channel, content: str):
             active_rate=st.active_rate or cadence.DEFAULT_ACTIVE_RATE,
             last_bot=st.last_bot, now=now)
         if not ok:
+            ledger.log.bump("deferred")
+            st.decision_log = ledger.log.serialise()
+            _changed(st, "decision_log")
             print(f"detector: deferring {judgement.status} "
                   f"(benefit {benefit:.2f} <= cost {threshold:.2f}): "
                   f"{judgement.reason}")
             await save_state(channel_id)
             return
         candidate = ledger.observe(judgement, now=now)
-        await save_state(channel_id)
         if candidate is None:
+            ledger.log.bump("watching")
+            st.decision_log = ledger.log.serialise()
+            _changed(st, "decision_log")
+            await save_state(channel_id)
             return
+        await save_state(channel_id)
         verified = await asyncio.wait_for(
             factcheck.verify(candidate), timeout=40)
-        if not verified:
+        if verified:
+            ledger.log.bump("verified")
+        else:
             ledger.unverified(candidate)
             st.decision_log = ledger.log.serialise()
             _changed(st, "decision_log")
@@ -2965,6 +2974,10 @@ async def _factcheck_turn(channel_id: str, channel, content: str):
                   f"{candidate.text!r} - staying quiet")
             return
         ledger.queue(candidate)
+        ledger.log.bump("queued")
+        st.decision_log = ledger.log.serialise()
+        _changed(st, "decision_log")
+        await save_state(channel_id)
         print(f"detector: queued grounded correction for "
               f"{candidate.text!r} - waiting for an open floor "
               f"({factcheck.OPEN_FLOOR_SECONDS:.0f}s, "

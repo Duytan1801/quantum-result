@@ -83,8 +83,12 @@ class Judgement:
 
     @property
     def score(self) -> float:
-        """Expected benefit before interruption cost."""
-        return (self.urgency * self.impact) / 25.0
+        """Expected benefit before interruption cost.
+
+        Normalised so a verified, urgent, high-impact premise (4x4) scores
+        1.0; u3/i3 scores 0.56; u3/i2 stays under the floor.
+        """
+        return min(1.5, (self.urgency * self.impact) / 16.0)
 
     def log_line(self, ts: float) -> str:
         return (f"{int(ts)} {self.status} "
@@ -182,7 +186,9 @@ def interruption_cost(*, typing: int = 0, chat_rate: float = 0.0,
     if typing:
         cost += 2.0                      # someone holds the floor
     if last_bot and (now - last_bot) < 600:
-        cost += 1.5                      # we just spoke; don't pile on
+        # We just spoke somewhere - a mild reason not to pile on, but far
+        # weaker than holding the floor: it is not who is talking.
+        cost += 0.5
     return cost
 
 
@@ -209,6 +215,7 @@ class ReasonLog:
         self.lines: list[str] = list(lines or [])[-12:]
         self.counts: dict[str, int] = {
             "silent": 0, "correct_fact": 0, "fill_gap": 0, "defer": 0,
+            "deferred": 0, "watching": 0, "verified": 0, "queued": 0,
             "corrections": 0, "self_repairs": 0, "unverified": 0,
             "duplicates_merged": 0, "stale_dropped": 0,
         }
