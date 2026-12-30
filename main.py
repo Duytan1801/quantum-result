@@ -2965,6 +2965,10 @@ async def _factcheck_turn(channel_id: str, channel, content: str):
                   f"{candidate.text!r} - staying quiet")
             return
         ledger.queue(candidate)
+        print(f"detector: queued grounded correction for "
+              f"{candidate.text!r} - waiting for an open floor "
+              f"({factcheck.OPEN_FLOOR_SECONDS:.0f}s, "
+              f"urgent {'yes' if candidate.urgency >= 4 else 'no'})")
         asyncio.create_task(_factcheck_release(channel_id, channel))
     except Exception as exc:
         print(f"detector: turn skipped in {channel_id}: "

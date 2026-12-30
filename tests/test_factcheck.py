@@ -73,9 +73,12 @@ def main():
     check("cost rises when someone is typing",
           factcheck.interruption_cost(typing=1, now=now)
           > factcheck.interruption_cost(now=now), True)
-    check("cost rises in fast chat",
-          factcheck.interruption_cost(chat_rate=2.0, now=now)
+    check("typing raises the cost (floor-holding signal)",
+          factcheck.interruption_cost(typing=1, now=now)
           > factcheck.interruption_cost(now=now), True)
+    check("fast chat does not raise the cost by itself",
+          factcheck.interruption_cost(chat_rate=3.0, now=now),
+          factcheck.interruption_cost(now=now))
     check("cost rises when Lain spoke recently",
           factcheck.interruption_cost(last_bot=now - 60, now=now)
           > factcheck.interruption_cost(now=now), True)

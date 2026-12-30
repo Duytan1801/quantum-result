@@ -166,15 +166,23 @@ MIN_IMPACT = 3
 def interruption_cost(*, typing: int = 0, chat_rate: float = 0.0,
                       active_rate: float = 0.6, last_bot: float = 0.0,
                       now: float | None = None) -> float:
-    """State-dependent cost of speaking right now (not a text pattern)."""
+    """Cost of speaking into this room right now.
+
+    Only floor-holding signals: somebody typing, or the bot having just
+    spoken. Chat speed used to price in too (1.5 * rate/active_rate), and
+    that made the detector defer every factual error exactly when a fast
+    argument was underway - benefit 1.00 vs threshold 2.94 on the live
+    log, i.e. it never fired during the argument the room wanted it for.
+    How fast they are talking is already what makes an error load-bearing
+    (someone is about to build on it); speed is not, by itself, a reason
+    to stay silent once a correction is verified and nobody holds the floor.
+    """
     now = now if now is not None else time.time()
     cost = 1.0
     if typing:
         cost += 2.0                      # someone holds the floor
-    if chat_rate >= active_rate:
-        cost += 1.5 * (chat_rate / max(active_rate, 0.1))
     if last_bot and (now - last_bot) < 600:
-        cost += 1.5                      # we spoke recently; don't pile on
+        cost += 1.5                      # we just spoke; don't pile on
     return cost
 
 
