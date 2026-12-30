@@ -111,28 +111,36 @@ def main_test():
     async def fake_recent(_channel, limit=16):
         return [("Damian", "vietnam is the biggest in asia", now - 5)]
 
-    async def fake_judge(_lines):
+    async def fake_judge_silent(_lines):
         return factcheck.parse_judgement(
             "silent | they are arguing about country sizes and nobody "
             "called Lain directly | - | - | 1 | 1 | no")
 
+    async def fake_judge_defer(_lines):
+        # u3/i3 scores 0.56; one other person typing prices the floor
+        # at 0.28 * 3.0 = 0.84, so this must defer exactly as the live
+        # log did at 06:47.
+        return factcheck.parse_judgement(
+            "correct_fact | they asserted a checkable fact | "
+            "largest country in Asia | Russia | 3 | 3 | yes")
+
     async def fake_save(cid):
         saved.append(cid)
 
-    async def run():
+    async def run(judge, channel_id, typists, rate):
         main._recent_messages_timed = fake_recent
-        factcheck.judge_turn = fake_judge
-        main.typing_authors = lambda _cid: []
+        factcheck.judge_turn = judge
+        main.typing_authors = lambda _cid: list(typists)
         main.is_detached = lambda _cid: False
         proactive.is_silenced = lambda _cid, _now=None: False
-        st = proactive.state_for("wiring-test")
+        st = proactive.state_for(channel_id)
         st.decision_log = ""
         proactive.state_for = lambda cid: st
         proactive.save_state = fake_save
-        cadence.chat_speed = lambda *a, **kw: {"rate": 0.0}
+        cadence.chat_speed = lambda *a, **kw: {"rate": rate}
         try:
             await main._factcheck_turn(
-                "wiring-test", None, "vietnam is the biggest in asia")
+                channel_id, None, "vietnam is the biggest in asia")
         finally:
             main._recent_messages_timed = real["recent"]
             factcheck.judge_turn = real["judge"]
@@ -142,12 +150,23 @@ def main_test():
             proactive.state_for = real["state_for"]
             proactive.save_state = real["save_state"]
             cadence.chat_speed = real["chat_speed"]
+        FACTCHECK_BUSY_CLEAN = getattr(main, "FACTCHECK_BUSY", None)
+        if FACTCHECK_BUSY_CLEAN is not None:
+            FACTCHECK_BUSY_CLEAN.discard(channel_id)
         return st.decision_log
 
-    log = asyncio.run(run())
-    check_true("decision reason was recorded", "silent" in log)
-    check_true("reason text is readable", "arguing about country sizes" in log)
-    check("state save was called", saved, ["wiring-test"])
+    log = asyncio.run(run(fake_judge_silent, "wiring-test", [], 0.0))
+    check_true("silent reason was kept in memory", "silent" in log)
+    check_true("silent reason text is readable",
+               "arguing about country sizes" in log)
+    check("silent verdicts never hit the database", saved, [])
+
+    saved.clear()
+    log2 = asyncio.run(
+        run(fake_judge_defer, "wiring-test-2", ["1499211380052721684"], 0.4))
+    check_true("deferred branch was taken", "deferred" in log2)
+    check("deferred verdicts persist the decision log", saved,
+          ["wiring-test-2"])
 
 
 main_test()

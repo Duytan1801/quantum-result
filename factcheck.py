@@ -294,6 +294,7 @@ class Claim:
     state: str = "open"       # open | closed | spoken | unverified
     source_url: str = ""
     source_title: str = ""
+    sr_checked: bool = False  # self-repair judged at most once per release
 
 
 class Ledger:
@@ -380,6 +381,9 @@ class Ledger:
     def release(self, *, now: float, last_human: float, typing: int = 0,
                 chat_rate: float = 0.0, active_rate: float = 0.6,
                 self_repaired: bool = False) -> Claim | None:
+        # self_repaired is advisory only: main re-checks at most once
+        # per pending claim rather than spending a model call every poll.
+
         """Release the pending correction only at an open floor."""
         claim = self.pending
         if claim is None or claim.state != "open" or not claim.source_url:

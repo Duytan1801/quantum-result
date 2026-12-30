@@ -2676,6 +2676,7 @@ _SHUTDOWN = False
 # One claim ledger per room: distinct factual errors are tracked
 # independently; one error can never produce a stream of corrections.
 FACTCHECK: dict = {}
+FACTCHECK_BUSY: set = set()
 
 
 @bot.event
@@ -2852,8 +2853,10 @@ async def _factcheck_release(channel_id: str, channel):
     """
     import cadence
     import factcheck
-    from proactive import (_changed, current_language, is_silenced, note_bot,
+    from proactive import (_changed, current_language, in_quiet_hours,
+                           is_silenced, note_bot,
                            save_state, state_for)
+    from datetime import datetime
 
     ledger = _fact_ledger(channel_id)
     deadline = time.monotonic() + 75
@@ -2862,6 +2865,12 @@ async def _factcheck_release(channel_id: str, channel):
         if _SHUTDOWN or is_detached(channel_id):
             return
         if is_silenced(channel_id):
+            ledger.pending = None
+            return
+        # Quiet hours started while the claim was pending: the room was
+        # meant to be left alone, so drop the correction instead of
+        # waiting out the window and posting into a sleeping channel.
+        if in_quiet_hours(datetime.now().timetuple()):
             ledger.pending = None
             return
         try:
@@ -2875,15 +2884,22 @@ async def _factcheck_release(channel_id: str, channel):
             rate = speed.get("rate", 0.0)
             active_rate = st.active_rate or cadence.DEFAULT_ACTIVE_RATE
             claim = ledger.pending
-            # Only spend the self-repair call when the floor is otherwise open.
+            # Judge self-repair at most once per pending claim - spending a
+            # model call on every 5-second poll for up to 15 polls is not
+            # something the room should have to pay for.
             repaired = False
-            if (claim is not None and not typing
+            if (claim is not None and not claim.sr_checked
+                    and not typing
                     and (now - st.last_human) >= factcheck.OPEN_FLOOR_SECONDS
                     and rate < active_rate):
-                repaired = await asyncio.wait_for(
-                    factcheck.human_self_repaired(
-                        claim, human[-factcheck.SELF_REPAIR_TURNS:]),
-                    timeout=25)
+                claim.sr_checked = True
+                try:
+                    repaired = await asyncio.wait_for(
+                        factcheck.human_self_repaired(
+                            claim, human[-factcheck.SELF_REPAIR_TURNS:]),
+                        timeout=25)
+                except Exception:
+                    repaired = False
             claim = ledger.release(
                 now=now, last_human=st.last_human, typing=typing,
                 chat_rate=rate, active_rate=active_rate,
@@ -2921,6 +2937,9 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
 
     if _SHUTDOWN or is_detached(channel_id) or is_silenced(channel_id):
         return
+    if channel_id in FACTCHECK_BUSY:
+        return  # one judgement in flight is enough; skip the pile-up
+    FACTCHECK_BUSY.add(channel_id)
     try:
         lines = await _recent_messages_timed(channel, limit=16)
         human = [x for x in lines if x[0] != "the bot"]
@@ -2935,8 +2954,10 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
         ledger.log.add(judgement, now)
         st.decision_log = ledger.log.serialise()
         _changed(st, "decision_log")
+        # Silent verdicts are the common case; keep them in memory and
+        # let the answer path do the database writes alone. Only the
+        # branches that change behaviour persist their counters.
         if not judgement.actionable:
-            await save_state(channel_id)
             return
         speed = cadence.chat_speed(human, now=now,
                                    window=cadence.ACTIVE_WINDOW)
@@ -2992,6 +3013,8 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
     except Exception as exc:
         print(f"detector: turn skipped in {channel_id}: "
               f"{str(exc)[:120]}")
+    finally:
+        FACTCHECK_BUSY.discard(channel_id)
 
 
 @bot.event
@@ -3144,8 +3167,18 @@ async def on_message(message):
     # If nobody called Lain directly, run the claim monitor in the
     # background; it only speaks when a source clearly contradicts the
     # claim and the room has not already corrected itself.
-    if (chat_on and not is_dm and not is_detached(channel_id)
-            and not wants_bot and not mentioned):
+    # Commands and quiet hours are out: commands are not claims, and the
+    # detector must not speak (or spend model calls) while the room is
+    # meant to be left alone.
+    from proactive import in_quiet_hours
+
+    _factcheck_ok = (
+        chat_on and not is_dm and not is_detached(channel_id)
+        and not wants_bot and not mentioned
+        and not message.content.strip().startswith(("!", "/"))
+        and not in_quiet_hours(time.localtime(time.time()))
+    )
+    if _factcheck_ok:
         asyncio.create_task(
             _factcheck_turn(channel_id, message.channel, message.content,
                             str(getattr(message.author, "id", ""))))
