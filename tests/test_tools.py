@@ -214,6 +214,32 @@ async def main():
     check_true("web_fetch is offered to the model", "web_fetch" in names)
     check_true("web_links is offered to the model", "web_links" in names)
     check_true("research_bundle is offered to the model", "research_bundle" in names)
+    check_true("web_keyword_suggestions is offered", "web_keyword_suggestions" in names)
+    check_true("web_domain_rank is offered", "web_domain_rank" in names)
+
+    fake_sug = FakeScraper({"data": {"suggestions": [
+        {"suggestion": "vietnam population 2026", "variant": "after"},
+        {"suggestion": "vietnam population density", "variant": "after"},
+    ]}})
+    tools._scraper_get = fake_sug
+    try:
+        sug = await tools.web_keyword_suggestions("vietnam population", limit=5)
+    finally:
+        tools._scraper_get = real_get
+    check_true("suggestions are printed as phrases", "- vietnam population 2026" in sug)
+    check_true("not as Python dicts", "'suggestion'" not in sug)
+
+    fake_rank = FakeScraper({"data": {"websites": [
+        {"domain": "arxiv.org", "rank": 420, "change": 20},
+        {"domain": "wikipedia.org", "rank": 34, "change": 4},
+    ]}})
+    tools._scraper_get = fake_rank
+    try:
+        rank = await tools.web_domain_rank("arxiv.org,wikipedia.org")
+    finally:
+        tools._scraper_get = real_get
+    check_true("domain rank shows rank", "arxiv.org: rank 420" in rank)
+    check_true("domain rank shows change", "20 in 30d" in rank)
 
     fake_dispatch = FakeScraper({"data": {"title": "Routed", "text": "body"}})
     tools._scraper_get = fake_dispatch

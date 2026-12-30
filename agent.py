@@ -57,7 +57,9 @@ from tools import (
     search_papers,
     verify_claims,
     research_bundle,
+    web_domain_rank,
     web_fetch,
+    web_keyword_suggestions,
     web_links,
     web_search,
     wolfram_alpha,
@@ -77,6 +79,8 @@ STATUS_LABELS = {
     "web_fetch": "📖 Reading the page...",
     "research_bundle": "📚 Gathering the sources...",
     "web_links": "🗺️ Mapping the site...",
+    "web_keyword_suggestions": "🔎 Finding the right wording...",
+    "web_domain_rank": "📊 Checking source reputation...",
     "search_papers": "📚 Searching academic papers...",
     "paper_details": "📚 Looking up the paper...",
     "read_pdf": "📄 Reading the PDF...",
@@ -437,6 +441,11 @@ async def _run_tool(name: str, args: dict, channel=None, user_id=None) -> str:
             bool(args.get("same_site", True)),
             int(args.get("limit") or 25),
         )
+    if name == "web_keyword_suggestions":
+        return await web_keyword_suggestions(
+            args.get("query", ""), args.get("limit", 25))
+    if name == "web_domain_rank":
+        return await web_domain_rank(args.get("domains", ""))
     if name == "research_bundle":
         return await research_bundle(
             args.get("query", ""),

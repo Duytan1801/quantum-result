@@ -370,6 +370,12 @@ async def web_fetch(url: str) -> str:
 
     title = (page.get("title") or "").strip()
     description = (page.get("description") or "").strip()
+    # The scraper often returns the page title as the first Markdown
+    # heading; don't print the same heading twice.
+    if title and text.lstrip().startswith("# "):
+        first = text.lstrip().splitlines()[0][2:].strip()
+        if first.lower() == title.lower():
+            text = "\n".join(text.lstrip().splitlines()[1:]).lstrip("\n")
     out = []
     if scraper_error and "credits" in scraper_error.lower():
         out.append(f"(note: hosted scraper: {scraper_error})")
@@ -458,6 +464,56 @@ async def web_links(url: str, same_site: bool = True,
     result = "\n".join(out)
     CACHES.put("web_links", key, result)
     return result
+
+
+async def web_keyword_suggestions(query: str, limit: int = 25) -> str:
+    """Real search phrases people type around a topic (Google suggestions).
+
+    Useful when a search returns scattered results: see how people actually
+    phrase the question, then search that wording instead of guessing.
+    """
+    query = (query or "").strip()
+    if not query:
+        return "Error: no phrase given."
+    limit = min(max(int(limit or 25), 1), 100)
+    payload = await _scraper_get("web_keyword_suggestions",
+                                 {"query": query, "limit": limit})
+    if payload.get("error"):
+        return f"Error: {payload['error']}"
+    data = _unwrap(payload)
+    suggestions = data.get("suggestions") or []
+    if isinstance(suggestions, list) and suggestions and isinstance(suggestions[0], dict):
+        lines = [f"- {s.get('suggestion') or s.get('query') or s.get('text') or s}"
+                 for s in suggestions[:limit]]
+    else:
+        lines = [f"- {s}" for s in suggestions[:limit]]
+    if not lines:
+        return f"No suggestions found for {query!r}."
+    return f"Search phrasings around {query!r}:\n" + "\n".join(lines)
+
+
+async def web_domain_rank(domains: str) -> str:
+    """How popular up to 5 websites are worldwide (top one million domains).
+
+    A credibility signal when choosing between conflicting sources.
+    """
+    domains = (domains or "").strip()
+    if not domains:
+        return "Error: no domains given."
+    payload = await _scraper_get("web_domain_rank", {"domains": domains})
+    if payload.get("error"):
+        return f"Error: {payload['error']}"
+    data = _unwrap(payload)
+    sites = data.get("websites") or []
+    if not sites:
+        return f"No rank data for {domains!r}."
+    lines = []
+    for site in sites[:5]:
+        rank = site.get("rank")
+        lines.append(f"- {site.get('domain')}: "
+                     f"{'rank ' + str(rank) if rank else 'outside top 1M'}"
+                     f"{' (' + str(site.get('change')) + ' in 30d)' if site.get('change') else ''}")
+    return "Domain popularity (Tranco top 1M):\n" + "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -1444,6 +1500,43 @@ TOOLS = [
                     },
                 },
                 "required": ["agent", "topic"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_keyword_suggestions",
+            "description": ("Show the real search phrases people type around "
+                            "a word or question. Use it to rephrase a search "
+                            "when results are scattered or contradicting."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string",
+                              "description": "A word or phrase to expand"},
+                    "limit": {"type": "integer",
+                              "description": "Maximum suggestions (default 25, max 100)",
+                              "default": 25},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_domain_rank",
+            "description": ("Compare the worldwide popularity of up to 5 "
+                            "websites (top one million domains). Use it as a "
+                            "credibility signal when sources disagree."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "domains": {"type": "string",
+                                "description": "Comma-separated domains, up to 5"},
+                },
+                "required": ["domains"],
             },
         },
     },
