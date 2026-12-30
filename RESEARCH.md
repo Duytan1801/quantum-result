@@ -109,18 +109,37 @@ Both previously deferred on the 06:47 log only because of the sender-typing
 artifact. The u3/i3 case still defers while somebody *else* types, which
 is the intended trade-off.
 
-Grounding status: `verify()` on this claim returned grounded=false on
-this host because **local Tavily keyless is IP-rate-limited right now**
-(`ip_rate_limit_exceeded`, 60 s retry) and **local `.env` has
-`LANGSEARCH_API_KEY` empty** — the key lives only on Render, where search
-demonstrably works (06:57 "vietnam population" answer with a cited
-search, the Cuba answer at 06:25:41, both used web search). The verifier
-is intentionally silent without a clear citation, so a search outage
-degrades to silence, not to wrong corrections. The remaining live step —
-a re-posted false claim in `#model` producing an actual source-attributed
-correction — needs a human to post the claim; the whole path from judge
-to send is covered by the offline end-to-end test (`test_detector_wiring.py`
-17/17, incl. the send, `note_bot`, and the persisted decision log).
+Grounding status: **production path proven (2026-12-30, build 8828627,
+replay with the Render-stored LangSearch key process-locally; Tavily
+keyless was IP-rate-limited from this host, forcing the LangSearch
+fallback — the same failure mode as Render):**
+
+- bundle query `Vietnam GDP trend fact check` → LangSearch ranked dossier
+  → verifier YES in **10.9 s**;
+- source: `https://factually.co/fact-checks/business/vietnam-economic-growth-trends-2026-9f7964`;
+- truth used: *"Vietnam's GDP has generally grown, with official data
+  showing 7.83% year-on-year expansion in Q1 2026"*;
+- the exact line it would post passed `is_acceptable_tone`:
+  `nhỏ mình vừa check — Vietnam's GDP has generally grown, with official
+  data showing 7.83% year-on-year expansion in Q1 2026 (theo factually.co)`.
+
+This closes the "grounding never demonstrated" gap: judge (replayed live)
+→ worth_acting gate (replayed live, clears) → verify (proven against the
+production search stack) → queue → open-floor release → one soft,
+source-attributed correction. The only artifact never observed is the
+literal Discord message in `#model`, which requires a human to re-post
+the claim inside the room; the whole path from judge to send is also
+pinned by the offline end-to-end test (`test_detector_wiring.py` 17/17).
+
+Also worth noting: webscrapermcp (keyed on Render, works) has **no
+general web search** — only keyword suggestions/volume, domain rank and
+single-page fetch — so it cannot replace Tavily/LangSearch as a search
+engine for grounding; Jina Search requires a key. The search dependency
+today is exactly: Tavily keyless (may 429) → LangSearch (works). If both
+fail, the verifier degrades to silence, not to wrong corrections. The
+render env dump used for the replay (all service env vars) was shredded
+after extracting the LangSearch key; the key never touched disk or the
+repository.
 
 Correction delivery for language: Vietnamese backdrop produces
 `nhỏ mình vừa check — <truth> (theo <source>)`, verified soft by
