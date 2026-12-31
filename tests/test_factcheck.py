@@ -338,6 +338,51 @@ def main():
 
     asyncio.run(check_logprob_judge())
 
+    # Ambiguous turns (measured on the reposted GDP claim: P(correct_fact)
+    # 0.473, 0.672, then silent 0.558) average their probability mass
+    # instead of trusting one stochastic draw; confident turns stay 1 call.
+    lp_a = _LP(_tops([("correct", 0.473), ("sil", 0.527)]))
+    lp_b = _LP(_tops([("correct", 0.672), ("sil", 0.328)]))
+    lp_c = _LP(_tops([("sil", 0.558), ("correct", 0.442)]))
+    seq = [
+        ("correct_fact | a checkable claim | GDP trend | grew | 4 | 4 | yes", lp_a),
+        ("correct_fact | a checkable claim | GDP trend | grew | 4 | 4 | yes", lp_b),
+        ("silent | an opinion about prospects | - | - | 1 | 1 | no", lp_c),
+    ]
+
+    async def check_averaging():
+        calls = []
+
+        async def ambiguous(msgs):
+            calls.append(len(calls))
+            return seq[min(len(calls) - 1, len(seq) - 1)]
+
+        got = await factcheck.judge_turn(
+            [("a", "viet nam gdp is not promissing", now)],
+            complete_fn=ambiguous)
+        check("ambiguous turn is sampled up to the cap", len(calls), 3)
+        check("consensus status chosen by averaged mass", got.status,
+              "correct_fact")
+        check("confidence is the averaged probability",
+              round(got.confidence, 3), 0.529)
+        check_true("averaged confidence clears the gate",
+                   factcheck.worth_acting(got, typing=2, now=now)[0])
+
+        calls.clear()
+
+        async def confident(msgs):
+            calls.append(1)
+            return ("correct_fact | a checkable claim | GDP trend | grew | "
+                    "4 | 4 | yes", lp_claim)
+
+        got2 = await factcheck.judge_turn(
+            [("a", "viet nam gdp is not promissing", now)],
+            complete_fn=confident)
+        check("confident turn costs exactly one call", len(calls), 1)
+        check("and keeps its confidence", round(got2.confidence, 2), 0.81)
+
+    asyncio.run(check_averaging())
+
     print()
     print("=" * 70)
     print("soft, source-attributed delivery")

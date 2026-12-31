@@ -187,6 +187,19 @@ quiet instead of risking a wrong public correction. `thinkingmachines/inkling-2-
 emits special `<|...|>` control tokens first and `bolt` timed out, so the
 detector keeps its own model. Tests: `test_factcheck.py` 66/66.
 
+### Averaging ambiguous decisions (2026-12-31)
+
+The same claim sampled three times gave P(correct_fact) = 0.473, 0.672,
+and silent 0.558 — a coin flip. `judge_turn` now takes up to
+`JUDGE_SAMPLES = 3` draws only when the first sample's top probability is
+below `JUDGE_CONFIDENT = 0.75`, averages the four status distributions,
+and takes the consensus status with the best sample's reason/claim/truth
+and the averaged confidence. Confident turns still cost exactly one call.
+Measured on the reposted "viet nam gdp is not promissing" context, the
+calibrated decision is `silent` P≈0.53 (opinion vs factual claim near the
+boundary), while "gdp của việt nam luôn giảm" is `correct_fact` P=0.973.
+Tests: `test_factcheck.py` 72/72, `test_detector_wiring.py` 17/17.
+
 ## Search tooling benchmark (2026-12-30, from this host)
 
 | Tool / engine | Time | Result |

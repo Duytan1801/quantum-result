@@ -181,8 +181,28 @@ def parse_judgement(text: str) -> Judgement:
                      raw=line[:260])
 
 
+JUDGE_CONFIDENT = 0.75   # above this one sample decides
+JUDGE_SAMPLES = 3         # cap when the first sample is ambiguous
+
+
+def _mean_probs(samples) -> dict[str, float]:
+    """Average the calibrated status probabilities over the samples."""
+    keys = STATUS_PREFIXES
+    n = len(samples)
+    return {k: sum(probs.get(k, 0.0) for _j, probs in samples) / n
+            for k in keys}
+
+
 async def judge_turn(lines, *, complete_fn=None) -> Judgement:
-    """One contextual, reason-producing decision on the latest human turn."""
+    """One contextual decision on the latest human turn, calibrated by logprobs.
+
+    A single sample near the silent/correct_fact boundary is a coin flip:
+    measured on the same '#model' claim three times, P(correct_fact) was
+    0.473, 0.672 and silent 0.558. When the first sample's confidence is
+    below JUDGE_CONFIDENT, take up to JUDGE_SAMPLES draws and average their
+    probability distributions instead of trusting one draw. Confident turns
+    (the vast majority) still cost exactly one call.
+    """
     recent = list(lines or [])[-8:]
     if not recent or recent[-1][0] == "the bot":
         return Judgement(reason="no new human turn")
@@ -190,44 +210,62 @@ async def judge_turn(lines, *, complete_fn=None) -> Judgement:
         (">> " if i == len(recent) - 1 else "   ")
         + f"{who}: {(text or '').strip()[:260]}"
         for i, (who, text, _when) in enumerate(recent))
+    messages = [{"role": "system", "content": JUDGE_PROMPT},
+                {"role": "user", "content": transcript}]
     if complete_fn is None:
         import config
         from modelcall import complete_with_logprobs
 
-        async def complete_fn(messages):
+        async def complete_fn(msgs):
             return await complete_with_logprobs(
-                config.nvidia_client, config.NVIDIA_MODEL, messages,
+                config.nvidia_client, config.NVIDIA_MODEL, msgs,
                 thinking=False, max_tokens=110, temperature=0.1, timeout=25)
-    try:
-        result = await complete_fn([
-            {"role": "system", "content": JUDGE_PROMPT},
-            {"role": "user", "content": transcript},
-        ])
-    except Exception:
-        if complete_fn is None:
-            # A model that refuses logprobs (400) still gets a plain call,
-            # with confidence=0 and the neutral fallback in worth_acting.
-            import config
-            from modelcall import complete
 
-            try:
-                raw = await complete(
-                    config.nvidia_client, config.NVIDIA_MODEL,
-                    [{"role": "system", "content": JUDGE_PROMPT},
-                     {"role": "user", "content": transcript}],
-                    thinking=False, max_tokens=110, temperature=0.1, timeout=25)
-            except Exception:
-                return Judgement(reason="detector call failed")
-            return parse_judgement(raw or "")
-        return Judgement(reason="detector call failed")
-    # Custom fakes return a plain string; the live call returns (text, logprobs).
-    if isinstance(result, tuple):
-        raw, logprobs = result
+    samples = []
+    for _ in range(JUDGE_SAMPLES):
+        try:
+            result = await complete_fn(messages)
+        except Exception:
+            if complete_fn is None:
+                # A model that refuses logprobs (400) still gets a plain call.
+                import config
+                from modelcall import complete
+
+                try:
+                    raw = await complete(
+                        config.nvidia_client, config.NVIDIA_MODEL, messages,
+                        thinking=False, max_tokens=110, temperature=0.1,
+                        timeout=25)
+                except Exception:
+                    return Judgement(reason="detector call failed")
+                return parse_judgement(raw or "")
+            return Judgement(reason="detector call failed")
+        # Custom fakes return a plain string; the live call returns (text, logprobs).
+        if isinstance(result, tuple):
+            raw, logprobs = result
+        else:
+            raw, logprobs = result, None
+        j = parse_judgement(raw or "")
+        probs = status_probabilities(logprobs)
+        if not probs:
+            # No logprobs available: single-sample decision as before.
+            j.confidence = 0.0
+            return j
+        samples.append((j, probs))
+        if max(_mean_probs(samples).values()) >= JUDGE_CONFIDENT:
+            break
+
+    mean = _mean_probs(samples)
+    status = max(mean, key=mean.get)
+    matching = [(j, probs[status]) for j, probs in samples
+                if j.status == status]
+    if not matching:
+        # No sample emitted the consensus status; keep the first reason.
+        chosen = samples[0][0]
     else:
-        raw, logprobs = result, None
-    j = parse_judgement(raw or "")
-    j.confidence = status_probabilities(logprobs).get(j.status, 0.0)
-    return j
+        chosen = max(matching, key=lambda pair: pair[1])[0]
+    chosen.confidence = mean[status]
+    return chosen
 
 
 # ---------------------------------------------------------------------------
