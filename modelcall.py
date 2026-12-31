@@ -45,6 +45,34 @@ async def _one(client, model, messages, *, provider, thinking, max_tokens,
     return content, reasoning
 
 
+async def complete_with_logprobs(client, model, messages, *, provider: str = "NVIDIA",
+                                 thinking: bool = False, max_tokens: int = 110,
+                                 temperature: float = 0.1, top_p: float = 0.95,
+                                 extra_body=None, top_logprobs: int = 12,
+                                 **kwargs) -> tuple[str, object]:
+    """The answer plus token logprobs, for calibrated decisions.
+
+    Returns (content, logprobs). `logprobs` is the OpenAI-style choice
+    object, or None if the endpoint did not return one. Models that do
+    not support logprobs raise 400; callers fall back to complete().
+    """
+    body = extra_body if extra_body is not None else extra_body_for(
+        provider, thinking=thinking)
+    response = await client.chat.completions.create(
+        model=model,
+        messages=messages,
+        temperature=temperature,
+        max_completion_tokens=max_tokens,
+        top_p=top_p,
+        extra_body=body,
+        logprobs=True,
+        top_logprobs=top_logprobs,
+        **kwargs,
+    )
+    choice = response.choices[0]
+    return (choice.message.content or "").strip(), getattr(choice, "logprobs", None)
+
+
 async def complete(client, model, messages, *, provider: str = "NVIDIA",
                    thinking: bool = True, max_tokens: int = 1024,
                    temperature: float = 0.6, top_p: float = 0.95,

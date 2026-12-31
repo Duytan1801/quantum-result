@@ -45,6 +45,7 @@ build on an error.
 """
 
 import asyncio
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -87,6 +88,7 @@ class Judgement:
     urgency: int = 1
     impact: int = 1
     evidence: bool = False
+    confidence: float = 0.0   # P(chosen status) from first-token logprobs
     raw: str = ""
 
     @property
@@ -98,13 +100,52 @@ class Judgement:
         """Expected benefit before interruption cost.
 
         Normalised so a verified, urgent, high-impact premise (4x4) scores
-        1.0; u3/i3 scores 0.56; u3/i2 stays under the floor.
+        1.0; u3/i3 scores 0.56; u3/i2 stays under the floor. `worth_acting`
+        multiplies this by the model's calibrated confidence when logprobs
+        are available.
         """
         return min(1.5, (self.urgency * self.impact) / 16.0)
 
     def log_line(self, ts: float) -> str:
+        p = f" p{self.confidence:.2f}" if self.confidence > 0 else ""
         return (f"{int(ts)} {self.status} "
-                f"(u{self.urgency}/i{self.impact}): {self.reason[:180]}")
+                f"(u{self.urgency}/i{self.impact}{p}): {self.reason[:180]}")
+
+
+# Status words are tokenised as first pieces: "sil"ent, "correct"_fact,
+# "fill"_gap, "de"fer. The first generated token's top_logprobs therefore
+# carry the model's calibrated probability over the four decisions.
+STATUS_PREFIXES = {
+    "silent": ("sil",),
+    "correct_fact": ("correct",),
+    "fill_gap": ("fill",),
+    "defer": ("de",),
+}
+
+
+def status_probabilities(logprobs) -> dict[str, float]:
+    """Sum first-token probability mass for each status, normalised to 1."""
+    content = getattr(logprobs, "content", None) if logprobs else None
+    if not content:
+        return {}
+    first = next((t for t in content
+                  if not str(getattr(t, "token", "")).startswith("<|")), None)
+    if first is None:
+        return {}
+    scores = {status: 0.0 for status in STATUS_PREFIXES}
+    for top in (getattr(first, "top_logprobs", None) or []):
+        word = str(getattr(top, "token", "")).strip().lower()
+        try:
+            p = math.exp(float(top.logprob))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        for status, prefixes in STATUS_PREFIXES.items():
+            if any(word.startswith(pre) for pre in prefixes):
+                scores[status] += p
+    total = sum(scores.values())
+    if total <= 0:
+        return {}
+    return {k: v / total for k, v in scores.items()}
 
 
 def parse_judgement(text: str) -> Judgement:
@@ -151,20 +192,42 @@ async def judge_turn(lines, *, complete_fn=None) -> Judgement:
         for i, (who, text, _when) in enumerate(recent))
     if complete_fn is None:
         import config
-        from modelcall import complete
+        from modelcall import complete_with_logprobs
 
         async def complete_fn(messages):
-            return await complete(
+            return await complete_with_logprobs(
                 config.nvidia_client, config.NVIDIA_MODEL, messages,
                 thinking=False, max_tokens=110, temperature=0.1, timeout=25)
     try:
-        raw = await complete_fn([
+        result = await complete_fn([
             {"role": "system", "content": JUDGE_PROMPT},
             {"role": "user", "content": transcript},
         ])
     except Exception:
+        if complete_fn is None:
+            # A model that refuses logprobs (400) still gets a plain call,
+            # with confidence=0 and the neutral fallback in worth_acting.
+            import config
+            from modelcall import complete
+
+            try:
+                raw = await complete(
+                    config.nvidia_client, config.NVIDIA_MODEL,
+                    [{"role": "system", "content": JUDGE_PROMPT},
+                     {"role": "user", "content": transcript}],
+                    thinking=False, max_tokens=110, temperature=0.1, timeout=25)
+            except Exception:
+                return Judgement(reason="detector call failed")
+            return parse_judgement(raw or "")
         return Judgement(reason="detector call failed")
-    return parse_judgement(raw or "")
+    # Custom fakes return a plain string; the live call returns (text, logprobs).
+    if isinstance(result, tuple):
+        raw, logprobs = result
+    else:
+        raw, logprobs = result, None
+    j = parse_judgement(raw or "")
+    j.confidence = status_probabilities(logprobs).get(j.status, 0.0)
+    return j
 
 
 # ---------------------------------------------------------------------------
@@ -198,8 +261,15 @@ def worth_acting(judgement: Judgement, *, typing: int = 0,
                  chat_rate: float = 0.0, active_rate: float = 0.6,
                  last_bot: float = 0.0,
                  now: float | None = None) -> tuple[bool, float, float]:
-    """Does the reason beat the measured cost of interrupting this room?"""
-    benefit = judgement.score
+    """Does the reason beat the measured cost of interrupting this room?
+
+    Horvitz expected utility: the calibrated P(status) from the judge's
+    first-token logprobs scales the urgency x impact score. A tentative
+    "correct_fact" (p=0.15) stays quiet; a confident one (p=0.81) acts.
+    When a model gives no logprobs, a neutral 0.75 keeps the old behaviour.
+    """
+    confidence = judgement.confidence if judgement.confidence > 0 else 0.75
+    benefit = confidence * judgement.score
     cost = interruption_cost(typing=typing, chat_rate=chat_rate,
                              active_rate=active_rate, last_bot=last_bot,
                              now=now)

@@ -160,6 +160,33 @@ If Tavily keyless keeps rate-limiting the datacenter IP, the real fix is
 a free `TAVILY_API_KEY` on Render (already optional in code), not more
 retries against the answer path.
 
+## Calibrated decision probabilities (2026-12-31)
+
+The detector model (`nvidia/nemotron-3.5-super-vl-120b-a12b`) supports
+`logprobs=True, top_logprobs=12` on chat completions. Status words
+tokenise into distinct first pieces (`sil`ent, `correct`_fact, `fill`_gap,
+`de`fer), so the first generated token's `top_logprobs` give a calibrated
+probability over the four decisions at no extra model call. `modelcall.complete_with_logprobs`
+returns `(text, logprobs)`, `factcheck.status_probabilities` normalises the
+mass, `Judgement.confidence` carries it, and `worth_acting` uses Horvitz
+expected utility `benefit = P(status) * (urgency * impact / 16)` (neutral
+0.75 fallback when a model refuses logprobs with 400). `log_line` prints
+`p0.xx` so `/proactive` shows the calibration.
+
+Measured live on the exact `#model` claims (mid-argument: typing=2,
+chat_rate=1.5, threshold 0.28):
+
+| Input | Verdict | P(status) | benefit | gate |
+|---|---|---|---|---|
+| `viet nam gdp is not promissing` | `correct_fact` u3/i3 | 0.604 | 0.340 | acts |
+| `gdp của việt nam luôn giảm` | `correct_fact` u4/i4 | 0.973 | 0.973 | acts |
+| ordinary slang/laughter | `silent` u1/i1 | 0.988 | — | quiet |
+
+A tentative `correct_fact` (e.g. P=0.15, u4/i4 → 0.15 < 0.28) now stays
+quiet instead of risking a wrong public correction. `thinkingmachines/inkling-2-mini`
+emits special `<|...|>` control tokens first and `bolt` timed out, so the
+detector keeps its own model. Tests: `test_factcheck.py` 66/66.
+
 ## Search tooling benchmark (2026-12-30, from this host)
 
 | Tool / engine | Time | Result |

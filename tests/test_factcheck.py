@@ -268,6 +268,78 @@ def main():
 
     print()
     print("=" * 70)
+    print("calibrated confidence from first-token logprobs")
+    print("=" * 70)
+    # Measured on the live detector model (2026-12-31): the first token of
+    # 'correct_fact | ...' had P(correct)=0.806, P(sil)=0.109, P(de)=0.040,
+    # P(fill)=0.040; for ordinary chat P(sil)=0.988, P(correct)=0.0067.
+    class _Top:
+        def __init__(self, token, logprob):
+            self.token, self.logprob = token, logprob
+
+    class _First:
+        def __init__(self, tops):
+            self.top_logprobs = tops
+
+    class _LP:
+        def __init__(self, tops):
+            self.content = [_First(tops)]
+
+    import math
+
+    def _tops(pairs):
+        return [_Top(tok, math.log(p)) for tok, p in pairs]
+
+    lp_claim = _LP(_tops([("correct", 0.8061), ("sil", 0.1091),
+                          ("de", 0.0401), ("fill", 0.0401)]))
+    probs = factcheck.status_probabilities(lp_claim)
+    check("first-token mass maps to the four statuses",
+          set(probs), {"silent", "correct_fact", "fill_gap", "defer"})
+    check("confident false-claim verdict ~0.81",
+          round(probs["correct_fact"], 2), 0.81)
+    check("probabilities sum to 1", round(sum(probs.values()), 4), 1.0)
+    lp_chat = _LP(_tops([("sil", 0.9882), ("correct", 0.0067),
+                         ("fill", 0.004)]))
+    check("ordinary chat is ~0.99 silent",
+          round(factcheck.status_probabilities(lp_chat)["silent"], 2), 0.99)
+    check("special leading tokens are skipped",
+          {k: round(v, 4) for k, v in factcheck.status_probabilities(
+              _LP([_Top("<|content_text|>", 0.0),
+                   *_tops([("sil", 0.9), ("correct", 0.1)])])).items()
+           if v > 0},
+          {"silent": 0.9, "correct_fact": 0.1})
+
+    strong = verdict("correct_fact", "checkable claim", "GDP trend",
+                     "grew", 4, 4, "yes")
+    strong.confidence = 0.81
+    weak = verdict("correct_fact", "unsure", "GDP trend", "grew", 4, 4, "yes")
+    weak.confidence = 0.15
+    check_true("high-confidence verdict acts",
+               factcheck.worth_acting(strong, typing=2, now=now)[0])
+    check_true("tentative verdict of the same urgency stays quiet",
+               not factcheck.worth_acting(weak, now=now)[0])
+    check_true("log line carries calibrated confidence",
+               "p0.81" in strong.log_line(now))
+    check_true("no-logprobs verdict keeps the neutral fallback",
+               factcheck.worth_acting(
+                   verdict("correct_fact", "check", "GDP trend", "grew",
+                           3, 3, "yes"), now=now)[0])
+
+    async def check_logprob_judge():
+        async def fake(messages):
+            return ("correct_fact | a checkable claim | GDP trend | grew | "
+                    "4 | 4 | yes", lp_claim)
+        got = await factcheck.judge_turn(
+            [("a", "viet nam gdp is not promissing", now)],
+            complete_fn=fake)
+        check("judge_turn attaches confidence from logprobs",
+              round(got.confidence, 2), 0.81)
+        check("and still parses the verdict", got.status, "correct_fact")
+
+    asyncio.run(check_logprob_judge())
+
+    print()
+    print("=" * 70)
     print("soft, source-attributed delivery")
     print("=" * 70)
     c = factcheck.Claim("largest country in Asia", "Russia, about 17 million km2")
