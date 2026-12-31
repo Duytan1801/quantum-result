@@ -31,6 +31,17 @@ Cost rule (Horvitz 1999; TMLR 2026 proactive survey)
 
 No global message budget: distinct errors are each allowed to be caught,
 while repeated mentions of one claim are merged in the ledger.
+
+Why the floor no longer waits (2026-12-31)
+-----------------------------------------
+The room asked to be told ASAP rather than let people argue over a wrong
+premise. Waiting for an open conversational floor (8-20 s) or for a
+second turn meant a verified false premise kept feeding the argument.
+A grounded, source-attributed, soft correction is worth a prompt, brief
+interruption; the safety rails are the judge's urgency/impact floor, a
+verifier that requires a real citation, self-repair detection, the
+per-claim ledger, and the register/tone guard - not silence while people
+build on an error.
 """
 
 import re
@@ -172,24 +183,14 @@ def interruption_cost(*, typing: int = 0, chat_rate: float = 0.0,
                       now: float | None = None) -> float:
     """Cost of speaking into this room right now.
 
-    Only floor-holding signals: somebody typing, or the bot having just
-    spoken. Chat speed used to price in too (1.5 * rate/active_rate), and
-    that made the detector defer every factual error exactly when a fast
-    argument was underway - benefit 1.00 vs threshold 2.94 on the live
-    log, i.e. it never fired during the argument the room wanted it for.
-    How fast they are talking is already what makes an error load-bearing
-    (someone is about to build on it); speed is not, by itself, a reason
-    to stay silent once a correction is verified and nobody holds the floor.
+    Flat for a source-verified correction. Someone typing or a fast
+    argument is no longer a reason to wait: those are exactly the moments
+    when a false premise is about to be built on, and the room explicitly
+    asked to be told immediately. The parameters stay in the signature so
+    callers can still report the room state, but they do not price the
+    correction down. Chat speed was removed earlier for the same reason.
     """
-    now = now if now is not None else time.time()
-    cost = 1.0
-    if typing:
-        cost += 2.0                      # someone holds the floor
-    if last_bot and (now - last_bot) < 600:
-        # We just spoke somewhere - a mild reason not to pile on, but far
-        # weaker than holding the floor: it is not who is talking.
-        cost += 0.5
-    return cost
+    return 1.0
 
 
 def worth_acting(judgement: Judgement, *, typing: int = 0,
@@ -256,9 +257,13 @@ class ReasonLog:
 # threshold (48th percentile of 2,179 human gaps), 2-turn / 45 s self-repair
 # window, 6-turn per-claim cooldown, 10-turn ledger memory.
 OPEN_FLOOR_SECONDS = 20.0
+# Historical floor values kept for callers/reports; release() no longer
+# waits for an open conversational floor (see module docstring).
+RELEASE_POLL_SECONDS = 1.0
+RELEASE_DEADLINE_SECONDS = 45.0
 SELF_REPAIR_TURNS = 2
 SELF_REPAIR_SECONDS = 45.0
-PERSISTENCE_NORMAL = 2
+PERSISTENCE_NORMAL = 1     # verify on first sighting: do not let a wrong premise spread
 PERSISTENCE_URGENT = 1
 COOLDOWN_TURNS = 6
 LEDGER_WINDOW_TURNS = 10
@@ -381,23 +386,17 @@ class Ledger:
     def release(self, *, now: float, last_human: float, typing: int = 0,
                 chat_rate: float = 0.0, active_rate: float = 0.6,
                 self_repaired: bool = False) -> Claim | None:
+        """Send a verified correction right away (once the room has not self-repaired).
+
         # self_repaired is advisory only: main re-checks at most once
         # per pending claim rather than spending a model call every poll.
-
-        """Release the pending correction only at an open floor."""
+        # The floor/timing arguments stay for callers, but a grounded
+        # correction no longer waits for typing to stop or an idle gap:
+        # the room asked to be told as soon as a source contradicts the
+        # claim, rather than let people argue over a wrong premise.
+        """
         claim = self.pending
         if claim is None or claim.state != "open" or not claim.source_url:
-            return None
-        # Kendrick (2015): definitive other-corrections land with almost no
-        # delay (median 274 ms), unlike repair requests which are withheld.
-        # A verified high-urgency false premise therefore gets a shorter
-        # floor (~8 s) and tolerates a faster exchange, as long as nobody
-        # is typing and nobody has self-corrected.
-        urgent = claim.urgency >= 4 and claim.impact >= 4
-        floor = 8.0 if urgent else OPEN_FLOOR_SECONDS
-        if typing or (now - last_human) < floor:
-            return None
-        if chat_rate > (active_rate * 1.5 if urgent else active_rate):
             return None
         if self_repaired:
             claim.state = "closed"

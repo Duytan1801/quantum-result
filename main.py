@@ -2845,13 +2845,14 @@ def _fact_ledger(channel_id: str):
 
 
 async def _factcheck_release(channel_id: str, channel):
-    """Wait for an open conversational floor, then send one grounded fix.
+    """Post one grounded fix as soon as it is verified.
 
-    Self-repair is re-checked by the model right before sending, so if a
-    human supplied the correct fact while we were verifying, nothing is
-    posted.
+    The room asked to be told immediately rather than let people argue
+    over a wrong premise, so there is no typing hold and no open-floor
+    wait. Self-repair is still checked by the model right before sending,
+    so if a human supplied the correct fact while we were verifying,
+    nothing is posted.
     """
-    import cadence
     import factcheck
     from proactive import (_changed, current_language, in_quiet_hours,
                            is_silenced, note_bot,
@@ -2859,9 +2860,8 @@ async def _factcheck_release(channel_id: str, channel):
     from datetime import datetime
 
     ledger = _fact_ledger(channel_id)
-    deadline = time.monotonic() + 75
+    deadline = time.monotonic() + factcheck.RELEASE_DEADLINE_SECONDS
     while time.monotonic() < deadline and ledger.pending is not None:
-        await asyncio.sleep(5)
         if _SHUTDOWN or is_detached(channel_id):
             return
         if is_silenced(channel_id):
@@ -2869,7 +2869,7 @@ async def _factcheck_release(channel_id: str, channel):
             return
         # Quiet hours started while the claim was pending: the room was
         # meant to be left alone, so drop the correction instead of
-        # waiting out the window and posting into a sleeping channel.
+        # posting into a sleeping channel.
         if in_quiet_hours(datetime.now().timetuple()):
             ledger.pending = None
             return
@@ -2878,33 +2878,24 @@ async def _factcheck_release(channel_id: str, channel):
             human = [x for x in lines if x[0] != "the bot"]
             st = state_for(channel_id)
             now = time.time()
-            speed = cadence.chat_speed(human, now=now,
-                                       window=cadence.ACTIVE_WINDOW)
-            typing = len(typing_authors(channel_id))
-            rate = speed.get("rate", 0.0)
-            active_rate = st.active_rate or cadence.DEFAULT_ACTIVE_RATE
             claim = ledger.pending
-            # Judge self-repair at most once per pending claim - spending a
-            # model call on every 5-second poll for up to 15 polls is not
-            # something the room should have to pay for.
+            # Judge self-repair at most once per pending claim, right away.
             repaired = False
-            if (claim is not None and not claim.sr_checked
-                    and not typing
-                    and (now - st.last_human) >= factcheck.OPEN_FLOOR_SECONDS
-                    and rate < active_rate):
+            if claim is not None and not claim.sr_checked:
                 claim.sr_checked = True
                 try:
                     repaired = await asyncio.wait_for(
                         factcheck.human_self_repaired(
                             claim, human[-factcheck.SELF_REPAIR_TURNS:]),
-                        timeout=25)
+                        timeout=15)
                 except Exception:
                     repaired = False
             claim = ledger.release(
-                now=now, last_human=st.last_human, typing=typing,
-                chat_rate=rate, active_rate=active_rate,
+                now=now, last_human=st.last_human, typing=0,
+                chat_rate=0.0, active_rate=st.active_rate or 0.6,
                 self_repaired=repaired)
             if claim is None:
+                await asyncio.sleep(factcheck.RELEASE_POLL_SECONDS)
                 continue
             text = factcheck.correction_line(
                 claim, language=current_language(channel_id))
@@ -3006,9 +2997,8 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
         _changed(st, "decision_log")
         await save_state(channel_id)
         print(f"detector: queued grounded correction for "
-              f"{candidate.text!r} - waiting for an open floor "
-              f"({factcheck.OPEN_FLOOR_SECONDS:.0f}s, "
-              f"urgent {'yes' if candidate.urgency >= 4 else 'no'})")
+              f"{candidate.text!r} - posting as soon as self-repair "
+              f"check clears (urgent {'yes' if candidate.urgency >= 4 else 'no'})")
         asyncio.create_task(_factcheck_release(channel_id, channel))
     except Exception as exc:
         print(f"detector: turn skipped in {channel_id}: "
@@ -3182,10 +3172,7 @@ async def on_message(message):
         asyncio.create_task(
             _factcheck_turn(channel_id, message.channel, message.content,
                             str(getattr(message.author, "id", ""))))
-    elif wants_bot:
-        # A direct request takes priority over any queued correction.
-        if channel_id in FACTCHECK:
-            FACTCHECK[channel_id].pending = None
+
 
     # Who is in the room, and who is talking. Read from the channel, so the
     # bot always has the names it needs without anybody being listed in the

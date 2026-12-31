@@ -118,12 +118,12 @@ def main_test():
             "called Lain directly | - | - | 1 | 1 | no")
 
     async def fake_judge_defer(_lines):
-        # u3/i3 scores 0.56; one other person typing prices the floor
-        # at 0.28 * 3.0 = 0.84, so this must defer exactly as the live
-        # log did at 06:47.
+        # Below the confidence floor (impact 2 < MIN_IMPACT 3), so this
+        # must defer even though a grounded correction no longer waits
+        # for an open floor or stops for somebody typing.
         return factcheck.parse_judgement(
             "correct_fact | they asserted a checkable fact | "
-            "largest country in Asia | Russia | 3 | 3 | yes")
+            "largest country in Asia | Russia | 3 | 2 | yes")
 
     async def fake_save(cid):
         saved.append(cid)
@@ -214,13 +214,13 @@ def main_test():
         factcheck.judge_turn = fake_judge_claim
         factcheck.verify = fake_verify
         factcheck.human_self_repaired = fake_no_repair
-        main.typing_authors = lambda _cid: []
+        main.typing_authors = lambda _cid: ["909453181916938301"]
         proactive_mod.is_silenced = lambda _cid, _now=None: False
         proactive_mod.note_bot = lambda _cid, *a, **kw: noted.append(_cid)
         proactive_mod.current_language = lambda _cid: "vi"
         st = proactive_mod.state_for("wiring-e2e")
         st.decision_log = ""
-        st.last_human = t_now - 90
+        st.last_human = t_now   # mid-argument: still posts right away
         st.last_bot = 0.0
         proactive_mod.state_for = lambda cid: st
 
@@ -235,8 +235,8 @@ def main_test():
             await main._factcheck_turn(
                 "wiring-e2e", chan, "gdp của việt nam luôn giảm")
             # _factcheck_turn queues the claim and spawns the release poll;
-            # it sleeps 5s before polling, so give it one full cycle.
-            await asyncio.sleep(6)
+            # with no floor wait it posts on the first pass.
+            await asyncio.sleep(1)
         finally:
             main._recent_messages_timed = real["recent"]
             factcheck.judge_turn = real["judge"]

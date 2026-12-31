@@ -70,23 +70,20 @@ def main():
     now = time.time()
     ok, benefit, threshold = factcheck.worth_acting(j, now=now)
     check_true("urgent verified-worthy error beats calm-room cost", ok)
-    check("cost rises when someone is typing",
-          factcheck.interruption_cost(typing=1, now=now)
-          > factcheck.interruption_cost(now=now), True)
-    check("typing raises the cost (floor-holding signal)",
-          factcheck.interruption_cost(typing=1, now=now)
-          > factcheck.interruption_cost(now=now), True)
-    check("fast chat does not raise the cost by itself",
+    check("typing does not price down a grounded correction",
+          factcheck.interruption_cost(typing=1, now=now),
+          factcheck.interruption_cost(now=now))
+    check("fast chat still does not price it down",
           factcheck.interruption_cost(chat_rate=3.0, now=now),
           factcheck.interruption_cost(now=now))
-    check("cost rises when Lain spoke recently",
-          factcheck.interruption_cost(last_bot=now - 60, now=now)
-          > factcheck.interruption_cost(now=now), True)
-    check("noisy room suppresses a borderline claim",
+    check("a recent bot turn does not price it down",
+          factcheck.interruption_cost(last_bot=now - 60, now=now),
+          factcheck.interruption_cost(now=now))
+    check("u3/i3 claim passes even while people are typing",
           factcheck.worth_acting(
               verdict("correct_fact", "minor point", "small thing", "value",
                       3, 3, "yes"),
-              typing=1, last_bot=now - 60, now=now)[0], False)
+              typing=1, last_bot=now - 60, now=now)[0], True)
     check("urgent verified premise still beats a noisy room",
           factcheck.worth_acting(j, typing=0, last_bot=now - 60,
                                  now=now)[0], True)
@@ -106,36 +103,28 @@ def main():
     print("=" * 70)
     print("claim ledger: per claim, no global budget")
     print("=" * 70)
-    # Non-urgent claim: 2-turn persistence, 20 s floor, strict rate.
+    # Any actionable claim: verify on first sighting (tau=1), post right
+    # away once a source is attached - no open-floor wait.
     calm = verdict("correct_fact", "minor definition", "NP complete",
                    "in NP and NP-hard", 3, 3, "yes")
     led = factcheck.Ledger(log)
-    check("non-urgent claim waits for tau=2", led.observe(calm, now=now), None)
-    c1 = led.observe(calm, now=now + 5)
-    check_true("fires on second turn", c1 is not None)
+    c1 = led.observe(calm, now=now)
+    check("actionable claim fires on first sighting", c1, led.claims[0])
     c1.source_url = "https://example.org/asia-area"
     c1.source_title = "example.org"
     led.queue(c1)
-    check("typing holds the floor",
-          led.release(now=now + 60, last_human=now, typing=1), None)
-    check("20s open-floor gap is required",
-          led.release(now=now + 10, last_human=now), None)
-    check("fast chat holds the floor",
-          led.release(now=now + 60, last_human=now, chat_rate=1.2), None)
-    got = led.release(now=now + 60, last_human=now, chat_rate=0.2)
-    check("released when floor is open", got, c1)
+    check("typing and fast chat do not hold the correction",
+          led.release(now=now, last_human=now, typing=1, chat_rate=2.0), c1)
     check("correction counted", led.log.counts.get("corrections", 0), 1)
 
-    # High-urgency verified error: shorter 8 s floor (Kendrick 2015).
+    # High-urgency verified error: no idle wait either.
     led_u = factcheck.Ledger()
     cu = led_u.observe(j, now=now)
     check_true("urgent error fires at tau=1", cu is not None)
     cu.source_url = "https://example.org/asia-area"
     led_u.queue(cu)
-    check("urgent claim still waits 8s",
-          led_u.release(now=now + 5, last_human=now), None)
-    check("urgent claim releases in a fast exchange",
-          led_u.release(now=now + 9, last_human=now, chat_rate=0.8), cu)
+    check("urgent claim posts immediately in a fast exchange",
+          led_u.release(now=now, last_human=now, chat_rate=3.0, typing=2), cu)
 
     led_sr = factcheck.Ledger()
     sr = led_sr.observe(j, now=now)
@@ -157,12 +146,8 @@ def main():
     a = led2.observe(
         verdict("correct_fact", "definition", "NP complete",
                 "in NP and NP-hard", 3, 3, "yes"), now=now)
-    check("normal claim waits for tau=2", a, None)
-    b = led2.observe(
-        verdict("correct_fact", "definition", "NP complete",
-                "in NP and NP-hard", 3, 3, "yes"), now=now + 10)
-    check_true("fires on second turn", b is not None)
-    led2.unverified(b)
+    check("normal claim fires on first sighting", a, led2.claims[0])
+    led2.unverified(a)
     check("unverified claim enters cooldown",
           led2.observe(
               verdict("correct_fact", "definition", "NP complete",

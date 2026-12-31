@@ -80,9 +80,11 @@ Verified clean (no change needed):
   lock as answers (`_channel_lock`), so a correction can never interleave
   bytes with an answer, and `note_bot` is called so the proactive detector
   sees Lain has spoken.
-- **Release vs answer path**: at most one correction per queued claim, 75 s
+- **Release vs answer path**: at most one correction per queued claim, 45 s
   deadline, one pending slot with replacement, self-repair re-checked at
-  send time.
+  send time. Since 2026-12-31 the release posts immediately once grounded
+  (no 8–20 s floor wait, no typing hold); a direct request no longer
+  cancels a queued grounded correction.
 - **Story game / commands vs detector**: experiments hook runs before the
   detector and commands are excluded from it.
 - **Rate**: ~0.6 msg/min in this room; one ~150-token completion per human
@@ -90,24 +92,32 @@ Verified clean (no change needed):
 
 Measured live after the fixes (`/proactive`, 06:47 log, build 6929897):
 `detector: deferring correct_fact (benefit 0.56 <= cost 0.84)` — the cost
-is now caused *only* by another person actually typing, which is the
-designed floor (TRP). With the sender excluded, cost is 1.0 unless
-somebody else holds the floor.
+was caused by another person typing. On 2026-12-31 the room asked to be
+told ASAP rather than let people argue over a wrong premise, so typing
+and conversation speed no longer price down a grounded correction:
+`interruption_cost` is flat (1.0), `PERSISTENCE_NORMAL` is 1 (verify on
+first sighting), and `release()` has no floor or typing wait. The safety
+rails remain the judge's urgency/impact floor (≥3 each), a verifier that
+requires a real citation, self-repair detection, the per-claim ledger,
+tone/register guard, quiet hours, commands, and the send lock.
 
-## Live correctness probe (2026-12-30) — the exact inputs that failed
+## Live correctness probe (2026-12-30/31) — the exact inputs that failed
 
 Replayed the two `#model` false claims through the real judge with the
-real room backdrop (last 16 human lines, `the bot` filtered out), with
-the gate arithmetic from the current build:
+real room backdrop (last 8 human lines, `the bot` filtered out):
 
-| Input (damianlewis479) | Judge verdict | score | Gate (typing=0) | Gate (typing=1) |
-|---|---|---|---|---|
-| `gdp của việt nam luôn giảm` | `correct_fact` u4/i4, evidence yes, claim "Vietnam GDP trend" | 1.00 | **ok** (1.00 > 0.28) | **ok** (1.00 > 0.84) |
-| `gdp của việt nam không có triển vọng` | `correct_fact` u3/i3, evidence yes, claim "Vietnam GDP trend" | 0.56 | **ok** (0.56 > 0.28) | defer (0.56 ≤ 0.84) |
+| Input (damianlewis479) | Judge verdict (2026-12-31) | score | Gate now |
+|---|---|---|---|
+| `gdp của việt nam luôn giảm` | `correct_fact` u4/i4, evidence yes, claim "Vietnam GDP trend" | 1.00 | **ok** (1.00 > 0.28), even with typing=2 |
+| `gdp của việt nam không có triển vọng` | `correct_fact` u3/i3, evidence yes, claim "Vietnam GDP outlook" | 0.56 | **ok** (0.56 > 0.28), even with typing=2 |
 
-Both previously deferred on the 06:47 log only because of the sender-typing
-artifact. The u3/i3 case still defers while somebody *else* types, which
-is the intended trade-off.
+The judge call itself measured **0.7 s** on the detector's
+`nemotron-3.5-super-vl` today. `thinkingmachines/inkling-2-mini` (the
+room's `!model` choice for testing on 2026-12-31) was benchmarked on the
+same two lines: **4.8 s / 2.8 s and both judged `silent`**, so it is not
+used for the detector. Fast suites: `test_factcheck.py` 51/51,
+`test_detector_wiring.py` 17/17, plus all 20 offline suites green;
+`test_room_rules.py` is slow only because it makes ~45 s live NVIDIA calls.
 
 Grounding status: **production path proven (2026-12-30, build 8828627,
 replay with the Render-stored LangSearch key process-locally; Tavily
@@ -125,7 +135,7 @@ fallback — the same failure mode as Render):**
 
 This closes the "grounding never demonstrated" gap: judge (replayed live)
 → worth_acting gate (replayed live, clears) → verify (proven against the
-production search stack) → queue → open-floor release → one soft,
+production search stack) → queue → immediate release → one soft,
 source-attributed correction. The only artifact never observed is the
 literal Discord message in `#model`, which requires a human to re-post
 the claim inside the room; the whole path from judge to send is also
