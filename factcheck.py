@@ -123,6 +123,133 @@ STATUS_PREFIXES = {
 }
 
 
+def _logit(p: float) -> float:
+    p = min(max(float(p), 1e-4), 1.0 - 1e-4)
+    return math.log(p / (1.0 - p))
+
+
+def _sigmoid(x: float) -> float:
+    if x >= 0:
+        return 1.0 / (1.0 + math.exp(-x))
+    e = math.exp(x)
+    return e / (1.0 + e)
+
+
+def pool_log_odds(probs_list) -> dict[str, float]:
+    """Log-linear (product-of-experts) pooling of calibrated distributions.
+
+    Independent samples of the same turn are combined in log-odds space,
+    which is the Bayesian evidence average rather than an arithmetic mean
+    of probabilities.
+    """
+    if not probs_list:
+        return {}
+    pooled = {k: _sigmoid(sum(_logit(p.get(k, 0.0))
+                              for p in probs_list) / len(probs_list))
+              for k in STATUS_PREFIXES}
+    total = sum(pooled.values())
+    return {k: v / total for k, v in pooled.items()} if total > 0 else {}
+
+
+class Calibration:
+    """Online temperature scaling fitted from this room's verification outcomes.
+
+    The judge's logprob probabilities can be overconfident relative to how
+    often a source actually contradicts the claim. Every actionable verdict
+    that reaches the verifier gives one labelled observation (p, y):
+    y=1 when a real citation settled the error, y=0 otherwise. A one-
+    parameter temperature T on the log-odds, fitted by minimising log-loss
+    with a quadratic prior toward T=1 (no calibration), rescales confidence
+    using the room's own evidence. It stays idle until MIN_SAMPLES labels
+    exist and is clamped to [0.4, 2.5] so it can never become a mute switch.
+    """
+    MIN_SAMPLES = 8
+    T_MIN, T_MAX = 0.4, 2.5
+    MAX_PAIRS = 200
+
+    def __init__(self, pairs=(), temperature: float = 1.0, raw: str = ""):
+        self.pairs: list[tuple[float, int]] = []
+        self.temperature = 1.0
+        if raw:
+            try:
+                import json
+                obj = json.loads(raw)
+                self.pairs = [(float(p), int(y)) for p, y in obj.get("pairs", [])]
+                self.temperature = float(obj.get("T", 1.0))
+            except Exception:
+                self.pairs = []
+        else:
+            self.pairs = [(float(p), int(y)) for p, y in (pairs or [])]
+            self.temperature = float(temperature or 1.0)
+        self.pairs = self.pairs[-self.MAX_PAIRS:]
+        if len(self.pairs) < self.MIN_SAMPLES:
+            self.temperature = 1.0
+        else:
+            self.fit()
+
+    def observe(self, p: float, y: bool) -> float:
+        self.pairs.append((float(p), 1 if y else 0))
+        self.pairs = self.pairs[-self.MAX_PAIRS:]
+        self.fit()
+        return self.temperature
+
+    def fit(self) -> float:
+        if len(self.pairs) < self.MIN_SAMPLES:
+            self.temperature = 1.0
+            return self.temperature
+        best_t, best_loss = 1.0, float("inf")
+        for i in range(43):
+            t = self.T_MIN + i * 0.05
+            # Quadratic prior toward T=1 keeps small samples honest.
+            loss = 0.05 * math.log(t) ** 2
+            for p, y in self.pairs:
+                q = _sigmoid(_logit(p) / t)
+                loss -= y * math.log(q) + (1 - y) * math.log(1 - q)
+            if loss < best_loss:
+                best_loss, best_t = loss, t
+        self.temperature = min(max(best_t, self.T_MIN), self.T_MAX)
+        return self.temperature
+
+    def apply(self, probs: dict[str, float]) -> dict[str, float]:
+        if len(self.pairs) < self.MIN_SAMPLES or abs(self.temperature - 1.0) < 1e-6:
+            return dict(probs)
+        out = {k: _sigmoid(_logit(v) / self.temperature)
+               for k, v in probs.items()}
+        total = sum(out.values())
+        return {k: v / total for k, v in out.items()} if total > 0 else dict(probs)
+
+    def to_json(self) -> str:
+        import json
+        return json.dumps({"pairs": self.pairs, "T": round(self.temperature, 3)},
+                          separators=(",", ":"))
+
+
+def sprt_bound() -> float:
+    """Wald's boundary for alpha=beta=0.2 (accept/reject error hypothesis)."""
+    return math.log((1.0 - 0.2) / 0.2)
+
+
+def sprt_stop(samples) -> str:
+    """Sequential probability ratio test over actionable vs silent.
+
+    Accumulates log(P(actionable)/P(silent)) across samples. Returns
+    "accept", "reject" when the evidence crosses Wald's +/-1.386 boundary,
+    or "" to keep sampling (up to JUDGE_SAMPLES).
+    """
+    llr = 0.0
+    for _j, probs in samples:
+        p1 = max(probs.get("correct_fact", 0.0), probs.get("fill_gap", 0.0))
+        p0 = probs.get("silent", 0.0)
+        step = _logit(p1) - _logit(p0)
+        llr += min(max(step, -2.5), 2.5)
+    bound = sprt_bound()
+    if llr >= bound:
+        return "accept"
+    if llr <= -bound:
+        return "reject"
+    return ""
+
+
 def status_probabilities(logprobs) -> dict[str, float]:
     """Sum first-token probability mass for each status, normalised to 1."""
     content = getattr(logprobs, "content", None) if logprobs else None
@@ -181,27 +308,18 @@ def parse_judgement(text: str) -> Judgement:
                      raw=line[:260])
 
 
-JUDGE_CONFIDENT = 0.75   # above this one sample decides
-JUDGE_SAMPLES = 3         # cap when the first sample is ambiguous
+JUDGE_SAMPLES = 3         # cap when the sequential test stays undecided
 
 
-def _mean_probs(samples) -> dict[str, float]:
-    """Average the calibrated status probabilities over the samples."""
-    keys = STATUS_PREFIXES
-    n = len(samples)
-    return {k: sum(probs.get(k, 0.0) for _j, probs in samples) / n
-            for k in keys}
-
-
-async def judge_turn(lines, *, complete_fn=None) -> Judgement:
+async def judge_turn(lines, *, complete_fn=None, calibration=None) -> Judgement:
     """One contextual decision on the latest human turn, calibrated by logprobs.
 
-    A single sample near the silent/correct_fact boundary is a coin flip:
-    measured on the same '#model' claim three times, P(correct_fact) was
-    0.473, 0.672 and silent 0.558. When the first sample's confidence is
-    below JUDGE_CONFIDENT, take up to JUDGE_SAMPLES draws and average their
-    probability distributions instead of trusting one draw. Confident turns
-    (the vast majority) still cost exactly one call.
+    Sampled sequentially (Wald's SPRT: accept/reject at +/-1.386 log-odds)
+    instead of trusting a single stochastic draw near the boundary; the
+    calibrated distributions are pooled in log-odds space, then rescaled by
+    the room's online temperature calibration when enough labelled outcomes
+    exist. Confident turns still cost exactly one call; no-logprobs models
+    fall back to a single plain judgement.
     """
     recent = list(lines or [])[-8:]
     if not recent or recent[-1][0] == "the bot":
@@ -248,23 +366,23 @@ async def judge_turn(lines, *, complete_fn=None) -> Judgement:
         j = parse_judgement(raw or "")
         probs = status_probabilities(logprobs)
         if not probs:
-            # No logprobs available: single-sample decision as before.
             j.confidence = 0.0
             return j
         samples.append((j, probs))
-        if max(_mean_probs(samples).values()) >= JUDGE_CONFIDENT:
+        if sprt_stop(samples):
             break
 
-    mean = _mean_probs(samples)
-    status = max(mean, key=mean.get)
+    pooled = pool_log_odds([probs for _j, probs in samples])
+    if calibration is not None:
+        pooled = calibration.apply(pooled)
+    status = max(pooled, key=pooled.get)
     matching = [(j, probs[status]) for j, probs in samples
                 if j.status == status]
     if not matching:
-        # No sample emitted the consensus status; keep the first reason.
         chosen = samples[0][0]
     else:
         chosen = max(matching, key=lambda pair: pair[1])[0]
-    chosen.confidence = mean[status]
+    chosen.confidence = pooled[status]
     return chosen
 
 

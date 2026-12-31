@@ -2940,8 +2940,9 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
         ledger = _fact_ledger(channel_id)
         st = state_for(channel_id)
         now = time.time()
+        cal = factcheck.Calibration(raw=st.calibration)
         judgement = await asyncio.wait_for(
-            factcheck.judge_turn(human), timeout=30)
+            factcheck.judge_turn(human, calibration=cal), timeout=30)
         ledger.log.add(judgement, now)
         st.decision_log = ledger.log.serialise()
         _changed(st, "decision_log")
@@ -2981,6 +2982,12 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
         await save_state(channel_id)
         verified = await asyncio.wait_for(
             factcheck.verify(candidate), timeout=50)
+        # Label this decision with the verifier's grounded verdict and
+        # refit the room's temperature calibration. Persisted on the same
+        # save_state this branch already does - no extra database write.
+        if judgement.confidence > 0:
+            st.calibration = cal.observe(judgement.confidence, verified)
+            _changed(st, "calibration")
         if verified:
             ledger.log.bump("verified")
         else:

@@ -216,7 +216,7 @@ class ChannelState:
                  "language_until", "dirty", "loaded", "last_decision",
                  "last_decision_at", "reads", "subject_stamps", "people",
                  "end_gap", "end_gap_evidence", "solved_end",
-                 "active_rate", "decision_log")
+                 "active_rate", "decision_log", "calibration")
 
     def __init__(self):
         # The people in this room, as "name|term" pairs. The state knows
@@ -236,6 +236,8 @@ class ChannelState:
         # The detector's own reasons for speaking or staying silent,
         # newest last. Persisted so the room can audit them on /proactive.
         self.decision_log = ""
+        # Online logprob calibration from this room's verification outcomes.
+        self.calibration = ""
         self.last_human = 0.0
         self.last_bot = 0.0
         self.last_proactive = 0.0
@@ -312,7 +314,7 @@ _STATE_FIELDS = ("last_proactive", "ignored", "subjects", "subject_stamps",
                  "hour_stamps", "silenced_until", "language", "language_until",
                  "day", "today", "awaiting_reply", "last_decision",
                  "last_decision_at", "end_gap", "end_gap_evidence",
-                 "solved_end", "active_rate", "decision_log")
+                 "solved_end", "active_rate", "decision_log", "calibration")
 
 
 def _state_fields(state: ChannelState) -> dict:
@@ -348,6 +350,7 @@ def _state_fields(state: ChannelState) -> dict:
         "solved_end": str(state.solved_end or 0.0),
         "active_rate": str(state.active_rate or 0.0),
         "decision_log": state.decision_log or "",
+        "calibration": (state.calibration or "")[:4000],
     }
 
 
@@ -382,6 +385,7 @@ def _apply_state(state: ChannelState, fields: dict) -> None:
     state.solved_end = _number("solved_end")
     state.active_rate = _number("active_rate")
     state.decision_log = (fields.get("decision_log") or "").strip()
+    state.calibration = (fields.get("calibration") or "").strip()
 
     entries = [s.strip() for s in (fields.get("subjects") or "").split("|")]
     # An entry written before the stamps is a subject with no known age,

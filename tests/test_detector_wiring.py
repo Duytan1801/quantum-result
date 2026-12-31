@@ -112,12 +112,12 @@ def main_test():
     async def fake_recent(_channel, limit=16):
         return [("Damian", "vietnam is the biggest in asia", now - 5)]
 
-    async def fake_judge_silent(_lines):
+    async def fake_judge_silent(_lines, calibration=None):
         return factcheck.parse_judgement(
             "silent | they are arguing about country sizes and nobody "
             "called Lain directly | - | - | 1 | 1 | no")
 
-    async def fake_judge_defer(_lines):
+    async def fake_judge_defer(_lines, calibration=None):
         # Below the confidence floor (impact 2 < MIN_IMPACT 3), so this
         # must defer even though a grounded correction no longer waits
         # for an open floor or stops for somebody typing.
@@ -182,7 +182,7 @@ def main_test():
     async def fake_recent_old(_channel, limit=16):
         return [("Damian", "gdp của việt nam luôn giảm", t_now - 90)]
 
-    async def fake_judge_claim(_lines):
+    async def fake_judge_claim(_lines, calibration=None):
         return factcheck.parse_judgement(
             "correct_fact | they asserted a checkable economic claim | "
             "vietnam gdp trend | Vietnam GDP grew about 7 percent a year "

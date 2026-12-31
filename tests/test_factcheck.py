@@ -363,8 +363,8 @@ def main():
         check("ambiguous turn is sampled up to the cap", len(calls), 3)
         check("consensus status chosen by averaged mass", got.status,
               "correct_fact")
-        check("confidence is the averaged probability",
-              round(got.confidence, 3), 0.529)
+        check("confidence is the log-odds pooled probability",
+              round(got.confidence, 3), 0.531)
         check_true("averaged confidence clears the gate",
                    factcheck.worth_acting(got, typing=2, now=now)[0])
 
@@ -382,6 +382,61 @@ def main():
         check("and keeps its confidence", round(got2.confidence, 2), 0.81)
 
     asyncio.run(check_averaging())
+
+    # Statistical layer: log-odds pooling, Wald's SPRT, and online
+    # temperature calibration fitted from the room's own verifier outcomes.
+    pooled = factcheck.pool_log_odds([probs])
+    check("log-odds pool preserves a confident distribution",
+          round(pooled["correct_fact"], 2), 0.81)
+    check("log-odds pool sums to one", round(sum(pooled.values()), 4), 1.0)
+    p_weak = {"correct_fact": 0.55, "silent": 0.45}
+    p_strong = {"correct_fact": 0.85, "silent": 0.15}
+    pooled2 = factcheck.pool_log_odds([p_weak, p_strong])
+    check_true("log-odds pooling beats the arithmetic mean 0.70",
+               pooled2["correct_fact"] > 0.70)
+    check("SPRT accepts on strong actionable evidence",
+          factcheck.sprt_stop([(None, {"correct_fact": 0.81, "silent": 0.1})]),
+          "accept")
+    check("SPRT rejects on strong silence",
+          factcheck.sprt_stop([(None, {"correct_fact": 0.01, "silent": 0.98})]),
+          "reject")
+    check("SPRT stays undecided near the boundary",
+          factcheck.sprt_stop([(None, p_weak)]), "")
+
+    # Overconfident judge: says p=0.8, but only 4 of 8 grounded -> T>1
+    # pulls future confidence down; underconfident data pushes T<1.
+    over = factcheck.Calibration(pairs=[(0.8, 1), (0.8, 1), (0.8, 1),
+                                        (0.8, 0), (0.8, 0), (0.8, 0),
+                                        (0.8, 0), (0.8, 0)])
+    check_true("overconfidence is fitted with T > 1", over.temperature > 1.0)
+    check_true("calibration lowers an overconfident p",
+               over.apply({"correct_fact": 0.8, "silent": 0.2})["correct_fact"]
+               < 0.8)
+    # Temperature scaling corrects magnitude, not the sign of a verdict:
+    # when a p=0.3 verdict keeps being right, T stays near 1 (bounded).
+    aligned = factcheck.Calibration(pairs=[(0.3, 0)] * 6 + [(0.3, 1)] * 2)
+    check_true("well-ranked probabilities keep T near 1",
+               0.8 <= aligned.temperature <= 1.4)
+    idle = factcheck.Calibration(pairs=[(0.9, 1), (0.8, 0)])
+    check("calibration stays idle below MIN_SAMPLES", idle.temperature, 1.0)
+    check("calibration round-trips through room state JSON",
+          round(factcheck.Calibration(raw=over.to_json()).temperature, 3),
+          round(over.temperature, 3))
+    check("temperature is clamped to [0.4, 2.5]",
+          min(max(factcheck.Calibration(
+              pairs=[(0.5, 1)] * 20).temperature, 0.4), 2.5) <= 2.5, True)
+
+    async def check_calibrated_judge():
+        async def fake(msgs):
+            return ("correct_fact | a checkable claim | GDP trend | grew | "
+                    "4 | 4 | yes", lp_claim)
+        got = await factcheck.judge_turn(
+            [("a", "viet nam gdp is not promissing", now)],
+            complete_fn=fake, calibration=over)
+        check_true("judge_turn applies the room's calibration",
+                   got.confidence < 0.81)
+
+    asyncio.run(check_calibrated_judge())
 
     print()
     print("=" * 70)

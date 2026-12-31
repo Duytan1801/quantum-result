@@ -200,6 +200,32 @@ calibrated decision is `silent` P≈0.53 (opinion vs factual claim near the
 boundary), while "gdp của việt nam luôn giảm" is `correct_fact` P=0.973.
 Tests: `test_factcheck.py` 72/72, `test_detector_wiring.py` 17/17.
 
+### Statistical decision layer (2026-12-31)
+
+Using the endpoint's calibrated logprobs instead of bare labels:
+
+- **Log-odds pooling** (`pool_log_odds`): independent samples of one turn
+  are combined in logit space (product of experts / Bayesian evidence
+  average), not by arithmetic mean of probabilities.
+- **Wald's SPRT** (`sprt_stop`): accumulate `log(P(actionable)/P(silent))`
+  across samples; stop at `±log(4) = ±1.386` (α=β=0.2), capped at
+  `JUDGE_SAMPLES=3`. Confident turns still cost one call; near-boundary
+  turns get up to three instead of one coin flip.
+- **Online temperature calibration** (`Calibration`): every actionable
+  verdict that reaches `verify()` gives one labelled observation
+  `(p_judge, y)` (y=1 only when a real citation settled the error). A
+  one-parameter temperature on the log-odds is fitted by minimising
+  log-loss with a quadratic prior toward T=1, stored in the room's state
+  (`ChannelState.calibration`) and persisted on the same `save_state`
+  already done by the verify/unverified branches — no extra DB writes.
+  Idle below 8 labels, clamped to [0.4, 2.5]; it corrects overconfidence
+  on the right side of the boundary, never flips a verdict's sign.
+
+`worth_acting` is Horvitz expected utility `P_cal * urgency*impact/16`
+against the flat interruption cost (0.28); the cost ratio, not a magic
+label, decides. Tests: `test_factcheck.py` 85/85,
+`test_detector_wiring.py` 17/17, `test_proactive.py` 234/234.
+
 ## Search tooling benchmark (2026-12-30, from this host)
 
 | Tool / engine | Time | Result |
