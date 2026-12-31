@@ -2911,11 +2911,11 @@ async def _factcheck_release(channel_id: str, channel):
             _changed(st, "decision_log")
             await save_state(channel_id)
             print(f"factcheck: corrected {claim.text!r} in {channel_id} "
-                  f"({ledger.log.counts})")
+                  f"({ledger.log.counts})", flush=True)
             return
         except Exception as exc:
             print(f"factcheck: release skipped in {channel_id}: "
-                  f"{str(exc)[:120]}")
+                  f"{str(exc)[:120]}", flush=True)
             return
 
 
@@ -2968,7 +2968,7 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
             _changed(st, "decision_log")
             print(f"detector: deferring {judgement.status} "
                   f"(benefit {benefit:.2f} <= cost {threshold:.2f}): "
-                  f"{judgement.reason}")
+                  f"{judgement.reason}", flush=True)
             await save_state(channel_id)
             return
         candidate = ledger.observe(judgement, now=now)
@@ -2980,7 +2980,7 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
             return
         await save_state(channel_id)
         verified = await asyncio.wait_for(
-            factcheck.verify(candidate), timeout=40)
+            factcheck.verify(candidate), timeout=50)
         if verified:
             ledger.log.bump("verified")
         else:
@@ -2989,7 +2989,7 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
             _changed(st, "decision_log")
             await save_state(channel_id)
             print(f"detector: no grounded source for "
-                  f"{candidate.text!r} - staying quiet")
+                  f"{candidate.text!r} - staying quiet", flush=True)
             return
         ledger.queue(candidate)
         ledger.log.bump("queued")
@@ -2998,11 +2998,12 @@ async def _factcheck_turn(channel_id: str, channel, content: str,
         await save_state(channel_id)
         print(f"detector: queued grounded correction for "
               f"{candidate.text!r} - posting as soon as self-repair "
-              f"check clears (urgent {'yes' if candidate.urgency >= 4 else 'no'})")
+              f"check clears (urgent {'yes' if candidate.urgency >= 4 else 'no'})",
+              flush=True)
         asyncio.create_task(_factcheck_release(channel_id, channel))
     except Exception as exc:
         print(f"detector: turn skipped in {channel_id}: "
-              f"{str(exc)[:120]}")
+              f"{str(exc)[:120]}", flush=True)
     finally:
         FACTCHECK_BUSY.discard(channel_id)
 

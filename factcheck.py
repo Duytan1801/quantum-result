@@ -44,6 +44,7 @@ per-claim ledger, and the register/tone guard - not silence while people
 build on an error.
 """
 
+import asyncio
 import re
 import time
 from dataclasses import dataclass, field
@@ -472,21 +473,19 @@ def source_for_tag(bundle: str, tag: str) -> str:
 
 
 async def verify(claim: Claim, *, bundle_fn=None, complete_fn=None) -> bool:
-    """One bounded lookup + one grounded verdict. No clear citation -> silent."""
-    # Neutral query: anchoring on the monitor's guessed value can pull in
-    # sources arguing about that value instead of settling the claim.
-    query = f"{claim.text} fact check".strip()
+    """One bounded lookup + one grounded verdict. No clear citation -> silent.
+
+    LangSearch/Tavily are stochastic: on 2026-12-31 the same GDP claim got
+    a Reuters-backed dossier on one call and a spam page plus a tag page on
+    another. A NO verdict on the first dossier gets one retry with a tighter
+    query before we decide no source settles it, so a bad search result does
+    not silence a real correction.
+    """
     if bundle_fn is None:
         from tools import research_bundle
 
         async def bundle_fn(q):
             return await research_bundle(q, count=5, pages=2)
-    try:
-        bundle = await bundle_fn(query)
-    except Exception:
-        return False
-    if not bundle or bundle.startswith("Error:"):
-        return False
     if complete_fn is None:
         import config
         from modelcall import complete
@@ -494,29 +493,40 @@ async def verify(claim: Claim, *, bundle_fn=None, complete_fn=None) -> bool:
         async def complete_fn(messages):
             return await complete(
                 config.nvidia_client, config.NVIDIA_MODEL, messages,
-                thinking=False, max_tokens=70, temperature=0.0, timeout=30)
-    ask = (VERIFIER_PROMPT
-           + f"\nOriginal claim: {claim.text}\n"
-           + f"Proposed correction: {claim.truth}\n\n"
-           + f"Evidence dossier:\n{bundle[:6000]}")
-    try:
-        raw = await complete_fn([{"role": "user", "content": ask}])
-    except Exception:
-        return False
-    parts = [p.strip() for p in (raw or "").split("|")]
-    if len(parts) < 3 or parts[0].upper() != "YES":
-        return False
-    url = source_for_tag(bundle, parts[1])
-    if not url:
-        return False
-    # The delivered sentence comes from the grounded verdict, not from the
-    # monitor's unverified guess (which once hallucinated "99 million").
-    proof = parts[2].strip()
-    if proof:
-        claim.truth = proof[:240]
-    claim.source_url = url
-    claim.source_title = source_domain(url)
-    return True
+                thinking=False, max_tokens=70, temperature=0.0, timeout=20)
+    queries = (f"{claim.text} fact check".strip(),
+               f"{claim.text} {claim.truth}".strip())
+    for query in queries:
+        try:
+            bundle = await asyncio.wait_for(bundle_fn(query), timeout=15)
+        except Exception:
+            continue
+        if not bundle or bundle.startswith("Error:") or bundle == "No results found.":
+            continue
+        ask = (VERIFIER_PROMPT
+               + f"\nOriginal claim: {claim.text}\n"
+               + f"Proposed correction: {claim.truth}\n\n"
+               + f"Evidence dossier:\n{bundle[:6000]}")
+        try:
+            raw = await complete_fn([{"role": "user", "content": ask}])
+        except Exception:
+            continue
+        parts = [p.strip() for p in (raw or "").split("|")]
+        if len(parts) < 3 or parts[0].upper() != "YES":
+            continue
+        url = source_for_tag(bundle, parts[1])
+        if not url:
+            continue
+        # The delivered sentence comes from the grounded verdict, not from
+        # the monitor's unverified guess (which once hallucinated "99 million").
+        # Strip any "[2]" dossier tags the model copied into the sentence.
+        proof = re.sub(r"\[\d+\]\s*", "", parts[2].strip())
+        if proof:
+            claim.truth = proof[:240]
+        claim.source_url = url
+        claim.source_title = source_domain(url)
+        return True
+    return False
 
 
 # Hard social guard: structural patterns only (not language understanding).

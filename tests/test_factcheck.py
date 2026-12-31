@@ -216,6 +216,38 @@ def main():
                 0, result="YES | [9] | hallucinated source and some detail"))
         check("unresolvable source tag is rejected", ok3, False)
 
+        # Stochastic search (2026-12-31): first dossier weak, second has
+        # a real citation -> one retry settles it instead of staying quiet.
+        queries = []
+
+        async def flaky_bundle(q):
+            queries.append(q)
+            return bundle_no if len(queries) == 1 else bundle_yes
+
+        verdicts = []
+
+        async def flaky_complete(_m):
+            verdicts.append(len(verdicts))
+            return ("NO | - | The dossier only mentions the topic."
+                    if len(verdicts) == 1 else
+                    "YES | [1] | Russia is the largest country in Asia.")
+
+        c4 = factcheck.Claim("largest country in Asia", "Russia")
+        ok4 = await factcheck.verify(c4, bundle_fn=flaky_bundle,
+                                     complete_fn=flaky_complete)
+        check("one retry on a weak first dossier grounds the claim", ok4, True)
+        check("retry uses a different query", len(set(queries)), 2)
+
+        c5 = factcheck.Claim("Vietnam GDP outlook", "grew")
+        ok5 = await factcheck.verify(
+            c5, bundle_fn=lambda _q: asyncio.sleep(0, result=bundle_yes),
+            complete_fn=lambda _m: asyncio.sleep(
+                0, result="YES | [1] | GDP grew; [2] IMF projects more growth."))
+        check("source tags are stripped from the sentence", "[2]" in c5.truth,
+              False)
+        check("the substantive correction is kept", "IMF projects" in c5.truth,
+              True)
+
         # Every human turn gets a reason-producing judgement, no regex gate.
         judged = []
 
