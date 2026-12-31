@@ -226,6 +226,56 @@ against the flat interruption cost (0.28); the cost ratio, not a magic
 label, decides. Tests: `test_factcheck.py` 85/85,
 `test_detector_wiring.py` 17/17, `test_proactive.py` 234/234.
 
+## LangSearch: what we were doing wrong (2026-12-31)
+
+The verifier's dossier was weak on the live room (`betisamci.web.app/928.html`
+spam plus a `/tag/` listing page) while the LangSearch MCP returned
+authoritative sources for the same query. Benchmarking the REST endpoint on
+the Render-stored key isolated the cause:
+
+| Request | Result |
+|---|---|
+| `contents: {"text": {"maxCharacters": 3000}}` (old) | bimodal: ~150-char snippets / weak index, spam & tag pages |
+| `contents: {"text": True, "highlights": True}` | **8/8 calls** rich full text (2.4–3.0k chars) + query-relevant highlights, authoritative sources (factually.co, AMRO, WTO, World Bank), 0.3–0.8 s |
+
+Fixes in `tools.py`: `web_search(deep=True)` now sends
+`{"text": True, "highlights": True}`, puts `highlights` first as evidence
+(the API docs recommend them as the first source of evidence), carries
+`datePublished`, and `research_bundle` skips `web_fetch` entirely when the
+search body is already ≥220 chars. Measured bundle for `Vietnam GDP trend
+fact check`: **0.5 s** (was 3.5–11 s) with exact cited highlights.
+`verify()` budgets are now 8 s bundle + 18 s model per query so two
+queries finish cleanly inside main's 50 s cap even on slow-model days.
+Tests: `test_tools.py` 53/53.
+
+## Example crowd conversation (2026-12-31)
+
+`tests/live_crowd_benchmark.py` replays an 11-turn Vietnamese/English
+group conversation (3 speakers, 3 planted false claims, banter, a question
+to Lain, a self-repair) through the real statistical judge:
+
+- **Judge-only: precision 0.50, recall 1.00** (TP=3, FP=3, FN=0, TN=5),
+  mean latency 7.1 s/turn including two 20–40 s slow-model calls today.
+- Inspecting the three FPs shows the downstream rails matter: turn 9
+  (`thực ra năm ngoái tăng 8% rồi`) is the *correct* self-repair, which
+  `verify()` rejects (grounded=False in 9.0 s), and turn 8 agrees with a
+  planted false premise. So end-to-end correction precision is higher than
+  judge-only precision.
+- End-to-end `verify()` on the crowd claims: planted error
+  "Vietnam is the largest country in Asia" → grounded=True in **5.8 s**
+  (worldpopulationreview, "Russia is the largest country in Asia by area");
+  true self-repair "Vietnam GDP grew 8 percent last year" →
+  grounded=False in 9.0 s, no correction posted.
+
+## Papers read (2026-12-31): calibrated confidence and abstention
+
+| Paper | Result used here |
+|---|---|
+| **PCC** — *Fact-Checking with LLMs via Probabilistic Certainty and Consistency* (arXiv 2601.02574, Jan 2026) | Class-level probability from next-token logits `p_class = Σ P(w)` and certainty `|p_T - p_F|`, with confidence-guided adaptive retrieval. Our `status_probabilities` + SPRT margin + confidence-gated `verify()` is this pattern. |
+| **RiskEval** — *Are LLM Decisions Faithful to Verbal Confidence?* (EMNLP 2026) | Optimal abstention threshold `τ(λ) = λ/(1+λ)` under penalty λ for wrong answers; models do not spontaneously abstain as risk rises, so an external decision rule is required. Our `LAMBDA_COST = 0.28` corresponds to λ≈0.39 (soft correction, high miss cost). |
+| **BAS** — *A Decision-Theoretic Approach to Evaluating LLM Confidence* (arXiv 2604.03216) | Proper scoring rule with a log penalty for overconfident errors; truthful calibrated confidence uniquely maximises expected utility — justifies online temperature calibration. |
+| **R2VC** — *Modular Fact-Checking with Retrieval, Verification, and Confidence Calibration* (arXiv 2609.11955, Aug 2026) | Modularity + calibration are the largest accuracy/Brier contributors; wrong-entity retrieval failures dominate residual errors — exactly the LangSearch highlights fix. |
+
 ## Search tooling benchmark (2026-12-30, from this host)
 
 | Tool / engine | Time | Result |

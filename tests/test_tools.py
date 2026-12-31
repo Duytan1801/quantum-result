@@ -412,6 +412,90 @@ asyncio.run(main())
 
 print()
 print("=" * 70)
+print("LANGSEARCH: highlights request and rich-dossier reuse")
+print("=" * 70)
+
+
+async def test_langsearch_highlights():
+    real_client = tools.httpx.AsyncClient
+    real_key = tools.LANGSEARCH_API_KEY
+    real_fetch = tools.web_fetch
+    real_jina = tools._jina_read
+    sent = []
+    calls = {"fetch": 0}
+
+    class Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": {"webPages": {"value": [
+                {"name": "Is Vietnam Growing?",
+                 "url": "https://factually.co/fact-checks/vietnam",
+                 "text": "Vietnam is clearly growing: official data show GDP "
+                         "expanded 7.83% year-on-year in Q1 2026 and multiple "
+                         "forecasters trace full-year growth above 6%.",
+                 "highlights": ["Vietnam is clearly growing: official data "
+                                "show GDP expanded 7.83% year-on-year in Q1 2026 "
+                                "and multiple forecasters trace full-year "
+                                "growth comfortably above 6% (many around 7%) "
+                                "for 2026, placing Vietnam among the "
+                                "fastest-growing Asian economies, driven by "
+                                "manufacturing, record foreign direct "
+                                "investment and rising domestic demand."],
+                 "datePublished": "2026-05-30T03:36:40Z"},
+            ]}}}
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        async def post(self, url, headers=None, json=None):
+            sent.append(json)
+            return Resp()
+
+    async def no_fetch(_url):
+        calls["fetch"] += 1
+        return "Error: should not fetch a rich result"
+
+    tools.LANGSEARCH_API_KEY = "test-key"
+    tools.httpx.AsyncClient = lambda *a, **kw: Client()
+    tools.web_fetch = no_fetch
+    tools._jina_read = no_fetch
+    tools.CACHES.clear() if hasattr(tools.CACHES, "clear") else None
+    try:
+        text = await tools.web_search("Vietnam GDP trend fact check",
+                                      deep=True)
+        check("LangSearch requests the rich highlights index",
+              sent[0].get("contents"), {"text": True, "highlights": True})
+        check("highlights are the first evidence",
+              "Vietnam is clearly growing" in text, True)
+        check("publication date is carried", "2026-05-30" in text, True)
+
+        bundle = await tools.research_bundle("Vietnam GDP trend fact check",
+                                            count=5, pages=2)
+        check("rich highlights skip redundant page fetches",
+              calls["fetch"], 0)
+        check("bundle still cites the source",
+              "[1] Is Vietnam Growing? - https://factually.co/fact-checks/vietnam"
+              in bundle, True)
+        check("bundle carries the highlighted fact",
+              "7.83%" in bundle, True)
+    finally:
+        tools.httpx.AsyncClient = real_client
+        tools.LANGSEARCH_API_KEY = real_key
+        tools.web_fetch = real_fetch
+        tools._jina_read = real_jina
+
+asyncio.run(test_langsearch_highlights())
+
+print()
+print("=" * 70)
 print(f"{PASSED}/{PASSED + len(FAILED)} checks passed")
 if FAILED:
     for f in FAILED:

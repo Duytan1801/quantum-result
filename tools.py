@@ -305,9 +305,13 @@ async def web_search(query: str, count: int = 5, freshness: str = "noLimit",
         "freshness": freshness,
     }
     if deep:
-        # Ask for page text, not just snippets. Snippets alone are too thin
-        # for detailed research questions (e.g. specific financial figures).
-        payload["contents"] = {"text": {"maxCharacters": 3000}}
+        # Measured on the live LangSearch key (2026-12-31): `{"text": True,
+        # "highlights": True}` hits the full-text + query-relevant-excerpts
+        # index reliably (8/8 calls, 0.3-0.8 s, authoritative sources).
+        # The old `{"text": {"maxCharacters": 3000}}` object form bounced
+        # between that index and a weak ~150-char snippet index, which is
+        # what fed spam/tag pages to the verifier.
+        payload["contents"] = {"text": True, "highlights": True}
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         try:
@@ -334,8 +338,16 @@ async def web_search(query: str, count: int = 5, freshness: str = "noLimit",
     for src in sources:
         name = src.get("name", "")
         url = src.get("url", "")
-        # "text" replaces "snippet" when contents.text is requested.
-        body = src.get("text") or src.get("snippet", "")
+        # Highlights are LangSearch's query-relevant excerpts and the API
+        # docs recommend them as the first source of evidence; fall back to
+        # full text, then snippet.
+        highlights = [str(h).strip() for h in (src.get("highlights") or [])
+                      if str(h).strip()]
+        body = ("\n\n".join(highlights) if highlights
+                else (src.get("text") or src.get("snippet", "")))
+        published = src.get("datePublished")
+        if published and body and "Published:" not in body[:120]:
+            body = f"Published: {published}\n{body}"
         lines.append(f"### {name}\n{url}\n{body}")
 
     result = "\n\n".join(lines)
@@ -1854,27 +1866,40 @@ async def research_bundle(query: str, count: int = 6,
         if len(chosen) >= pages:
             break
 
+    # LangSearch highlights / full text are already query-relevant excerpts
+    # with their source URL, so only open the pages whose search body is too
+    # thin to cite. This avoids a second round trip (and spam/tag pages)
+    # on most detector verifications.
+    need_fetch = [i for i, r in enumerate(chosen)
+                  if len((r.get("text") or "").strip()) < 220]
     fetched = await asyncio.gather(
-        *(web_fetch(r["url"]) for r in chosen), return_exceptions=True)
+        *(web_fetch(chosen[i]["url"]) for i in need_fetch),
+        return_exceptions=True)
+    pages_by_index = dict(zip(need_fetch, fetched))
     sources = []
     candidates = []
     failed = []
-    for i, (r, page) in enumerate(zip(chosen, fetched), start=1):
+    for i, r in enumerate(chosen, start=1):
         title = r["title"] or r["url"]
-        if isinstance(page, Exception) or str(page).startswith("Error:"):
-            failed.append(r["url"])
+        if (i - 1) not in pages_by_index:
+            # Search highlights / full text were already rich enough.
             body = r["text"]
         else:
-            lines = str(page).splitlines()
-            # Drop only the reader's own header lines, not the first
-            # paragraph of the page.
-            if lines and lines[0].startswith("# "):
-                lines = lines[1:]
-            if lines and lines[0].strip().startswith("http"):
-                lines = lines[1:]
-            body = "\n".join(lines)
-            body = re.sub(r"^Description:.*\n", "", body)
-            body = body.split("## Links on this page", 1)[0]
+            page = pages_by_index[i - 1]
+            if isinstance(page, Exception) or str(page).startswith("Error:"):
+                failed.append(r["url"])
+                body = r["text"]
+            else:
+                lines = str(page).splitlines()
+                # Drop only the reader's own header lines, not the first
+                # paragraph of the page.
+                if lines and lines[0].startswith("# "):
+                    lines = lines[1:]
+                if lines and lines[0].strip().startswith("http"):
+                    lines = lines[1:]
+                body = "\n".join(lines)
+                body = re.sub(r"^Description:.*\n", "", body)
+                body = body.split("## Links on this page", 1)[0]
         sources.append((i, title, r["url"]))
         for para in _passages(body)[:40]:
             candidates.append((i, para))

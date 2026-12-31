@@ -719,12 +719,12 @@ async def verify(claim: Claim, *, bundle_fn=None, complete_fn=None) -> bool:
         async def complete_fn(messages):
             return await complete(
                 config.nvidia_client, config.NVIDIA_MODEL, messages,
-                thinking=False, max_tokens=70, temperature=0.0, timeout=20)
+                thinking=False, max_tokens=70, temperature=0.0, timeout=18)
     queries = (f"{claim.text} fact check".strip(),
                f"{claim.text} {claim.truth}".strip())
     for query in queries:
         try:
-            bundle = await asyncio.wait_for(bundle_fn(query), timeout=15)
+            bundle = await asyncio.wait_for(bundle_fn(query), timeout=8)
         except Exception:
             continue
         if not bundle or bundle.startswith("Error:") or bundle == "No results found.":
